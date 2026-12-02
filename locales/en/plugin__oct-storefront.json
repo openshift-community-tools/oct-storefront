@@ -121,6 +121,13 @@
   "Permission changes in this update": "Permission changes in this update",
   "Could not compare with the installed permissions: {{error}}": "Could not compare with the installed permissions: {{error}}",
   "No permission changes.": "No permission changes.",
+  "Objects already on the cluster": "Objects already on the cluster",
+  "Already on the cluster and not labelled as this tool's. The install takes them over:": "Already on the cluster and not labelled as this tool's. The install takes them over:",
+  "will be updated to match this bundle": "will be updated to match this bundle",
+  "used as it is, not changed": "used as it is, not changed",
+  "Could not check for objects this update leaves in place: {{error}}": "Could not check for objects this update leaves in place: {{error}}",
+  "Left in place by this update ({{count}})": "Left in place by this update ({{count}})",
+  "Labelled as this tool's but not in this version (left over from an earlier version, or created by the tool while running). The update does not delete them; remove them by hand when they are no longer needed.": "Labelled as this tool's but not in this version (left over from an earlier version, or created by the tool while running). The update does not delete them; remove them by hand when they are no longer needed.",
   "Cluster-wide permissions": "Cluster-wide permissions",
   "Privileged access": "Privileged access",
   "Creates at runtime: {{object}}": "Creates at runtime: {{object}}",
@@ -191,5 +198,12 @@
   "Security guide: install review, policy examples, turning on enforcement": "Security guide: install review, policy examples, turning on enforcement",
   "Average of all clusters that rated this tool": "Average of all clusters that rated this tool",
   "Your rating {{stars}} · ": "Your rating {{stars}} · ",
-  "avg {{avg}} ({{count}})": "avg {{avg}} ({{count}})"
+  "avg {{avg}} ({{count}})": "avg {{avg}} ({{count}})",
+  "{{version}} (not available)": "{{version}} (not available)",
+  "ConfigMap community-tools-cache in oct-storefront: {{reason}}. The bundled catalog is shown; installed versions, stats and the last check are unknown.": "ConfigMap community-tools-cache in oct-storefront: {{reason}}. The bundled catalog is shown; installed versions, stats and the last check are unknown.",
+  "Can't read the catalog cache": "Can't read the catalog cache",
+  "Installed; whether it is enabled can't be read": "Installed; whether it is enabled can't be read",
+  "The install is refused, so nothing is changed. If it went ahead it would take over:": "The install is refused, so nothing is changed. If it went ahead it would take over:",
+  "would be updated to match this bundle": "would be updated to match this bundle",
+  "would be used as it is": "would be used as it is"
 }

@@ -58,6 +58,44 @@ const Rules: FC<{ rules: ReviewRule[] }> = ({ rules }) => {
 };
 
 /**
+ * Existing objects without this tool's label that the install takes over. When the
+ * install is refused (a problem, or the policy blocks it), nothing is changed, and the
+ * list says what would happen if it went ahead.
+ */
+export const UnlabelledExisting: FC<{ objects: PreparedInstall['unlabelledExisting']; refused: boolean }> = ({ objects, refused }) => {
+  const { t } = useTranslation(I18N);
+  return (
+    <Alert
+      isInline
+      isPlain
+      variant="warning"
+      title={
+        refused
+          ? t('The install is refused, so nothing is changed. If it went ahead it would take over:')
+          : t('Already on the cluster and not labelled as this tool\'s. The install takes them over:')
+      }
+    >
+      <List isPlain className="ct-review-list">
+        {objects.map((o) => (
+          <ListItem key={o.object}>
+            <code>{o.object}</code>{' '}
+            <span className="ct-review-muted">
+              {refused
+                ? o.updated
+                  ? t('would be updated to match this bundle')
+                  : t('would be used as it is')
+                : o.updated
+                  ? t('will be updated to match this bundle')
+                  : t('used as it is, not changed')}
+            </span>
+          </ListItem>
+        ))}
+      </List>
+    </Alert>
+  );
+};
+
+/**
  * Install review: what the manifests will really do (derived), what the tool says it
  * needs (declared), and what the cluster policy thinks of it. Applying uses exactly
  * the YAML shown here.
@@ -76,6 +114,8 @@ export const InstallReviewModal: FC<{
   const cannotInstall = m.blocked || prep.problems.length > 0;
   const hasPermissionDetails =
     m.clusterRules.length > 0 || m.namespacedRules.length > 0 || m.privileged.length > 0 || m.runtimeCreates.length > 0;
+  const { unlabelledExisting, leftInPlace, leftInPlaceError } = prep;
+  const hasExisting = unlabelledExisting.length > 0 || leftInPlace.length > 0 || Boolean(leftInPlaceError);
 
   return (
     <Modal isOpen onClose={onCancel} variant="medium" aria-labelledby="ct-review-title">
@@ -115,6 +155,32 @@ export const InstallReviewModal: FC<{
                 </List>
               </Alert>
             </StackItem>
+          ) : null}
+          {hasExisting ? (
+            <Section title={t('Objects already on the cluster')}>
+              {unlabelledExisting.length ? <UnlabelledExisting objects={unlabelledExisting} refused={cannotInstall} /> : null}
+              {leftInPlaceError ? (
+                <p className="ct-review-muted">
+                  {t('Could not check for objects this update leaves in place: {{error}}', { error: leftInPlaceError })}
+                </p>
+              ) : null}
+              {leftInPlace.length ? (
+                <ExpandableSection toggleText={t('Left in place by this update ({{count}})', { count: leftInPlace.length })}>
+                  <p className="ct-review-muted">
+                    {t(
+                      'Labelled as this tool\'s but not in this version (left over from an earlier version, or created by the tool while running). The update does not delete them; remove them by hand when they are no longer needed.',
+                    )}
+                  </p>
+                  <List isPlain className="ct-review-list">
+                    {leftInPlace.map((o) => (
+                      <ListItem key={o}>
+                        <code>{o}</code>
+                      </ListItem>
+                    ))}
+                  </List>
+                </ExpandableSection>
+              ) : null}
+            </Section>
           ) : null}
 
           <StackItem>

@@ -40,7 +40,8 @@ func main() {
 			return
 		}
 		// Read as the caller, so the API server applies the caller's RBAC too. Without a
-		// user token (possible in audit mode) refuse, never fall back to the ServiceAccount.
+		// user token (possible only for reads in off mode) refuse, never fall back to the
+		// ServiceAccount.
 		token := auth.UserToken(r.Context())
 		if token == "" {
 			http.Error(w, "no user token", http.StatusUnauthorized)
@@ -61,7 +62,7 @@ func main() {
 	// drift from the routes.
 	authz, err := auth.New(auth.Options{
 		Extension: extension,
-		Mode:      auth.ModeFromEnv(), // set AUTH_MODE=enforce in the Deployment (unset means audit)
+		Mode:      auth.ModeFromEnv(), // for reads; writes are always checked. Set AUTH_MODE=enforce in the Deployment (unset means audit)
 		Client:    client,
 		Policy:    policy,
 		Logger:    log,

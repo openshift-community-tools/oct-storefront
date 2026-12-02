@@ -1,17 +1,19 @@
 /** CommunityTool YAML parser. Keep spec.icon (bundled tile key / data URL) in sync with catalog-types. */
-import { load, loadAll } from 'js-yaml';
+import { dump, load, loadAll } from 'js-yaml';
 import {
   CATEGORIES,
   COMMUNITY_TOOL_API,
   CommunityTool,
   CommunityToolSpec,
   DEFAULT_CHANNEL,
+  PLUGIN_ID,
   PublicCatalog,
   PublicCatalogExtension,
   ToolCategory,
   ToolSource,
   ToolVersion,
   openshiftList,
+  versionMatchesCluster,
 } from './catalog-types';
 import { parseSecurity, securityToJson } from './security-spec';
 
@@ -241,25 +243,49 @@ export function mergePublicIntoTool(
   const publicSecurity = parseSecurity(ext.security);
   if (publicSecurity) spec.security = publicSecurity;
   if (ext.versions?.length) {
-    // Public rows replace the bundled ones; keep a bundled deployURL, minStorefront
-    // and security when the public row for the same version has none.
+    // Public rows replace the bundled rows of the same version and OpenShift minor; keep
+    // a bundled deployURL, minStorefront and security when the public row for the same
+    // version has none.
     const bundled = tool.spec.versions || [];
-    spec.versions = asVersions(ext.versions).map((v) => {
+    const publicRows = asVersions(ext.versions).map((v) => {
       const same = bundled.filter((b) => b.version === v.version);
       const pick = <K extends 'deployURL' | 'minStorefront' | 'security'>(k: K): ToolVersion[K] =>
         v[k] || same.find((b) => b[k])?.[k];
       const merged: ToolVersion = { ...v };
-      const deployURL = pick('deployURL');
+      // The storefront's own bundled rows install upgrade.yaml at their release tag; a
+      // public row (older seeds point at main) doesn't replace that.
+      const deployURL = (tool.metadata.name === PLUGIN_ID && same.find((b) => b.deployURL)?.deployURL) || pick('deployURL');
       const minStorefront = pick('minStorefront');
       const security = pick('security');
       if (deployURL) merged.deployURL = deployURL;
       if (minStorefront) merged.minStorefront = minStorefront;
       if (security) merged.security = security;
       return merged;
+    })
+      // The storefront updates itself only from a manifest at the row's own tag (as
+      // validate-catalog requires): rows installing from a branch (older seeds use main) go.
+      .filter((v) => tool.metadata.name !== PLUGIN_ID || pinnedToGitRef(v));
+    // Bundled rows the public list lacks stay: the public catalog can lag the bundle, and
+    // a tool with companions installs only at its bundle's version. A public row covers
+    // the minors it lists, or those in its minOpenShift/maxOpenShift range.
+    const minors = (v: ToolVersion) => (openshiftList(v).length ? openshiftList(v) : ['']);
+    const covers = (v: ToolVersion, version: string | undefined, minor: string) =>
+      (v.version || '') === (version || '') && (minor ? versionMatchesCluster(v, minor) : openshiftList(v).length === 0);
+    const kept = bundled.flatMap((b) => {
+      const missing = minors(b).filter((m) => !publicRows.some((v) => covers(v, b.version, m)));
+      if (!missing.length) return [];
+      return [missing.length === minors(b).length ? b : { ...b, openshift: missing }];
     });
+    spec.versions = [...publicRows, ...kept];
   }
   spec.source = 'community';
   return { ...tool, spec };
+}
+
+/** Whether a row's deployURL is a raw GitHub file at the row's own gitRef. */
+function pinnedToGitRef(v: ToolVersion): boolean {
+  const m = /^https:\/\/raw\.githubusercontent\.com\/[^/]+\/[^/]+\/([^/]+)\//.exec(v.deployURL || '');
+  return Boolean(m && v.gitRef && m[1] === v.gitRef);
 }
 
 export function toolFromPublic(ext: PublicCatalogExtension): CommunityTool | null {
@@ -291,65 +317,64 @@ export function toolFromPublic(ext: PublicCatalogExtension): CommunityTool | nul
   };
 }
 
+/** A cache value as a plain string (public values are untrusted and may be any JSON). */
+function str(v: unknown): string {
+  return v == null ? '' : String(v);
+}
+
+/**
+ * Serialize tools for the cache ConfigMaps. Built as objects and written with
+ * js-yaml dump, so every value is escaped: a public catalog value containing a
+ * newline, `: `, `#`, quotes or `[` can neither add keys nor break parsing.
+ */
 export function toCommunityYaml(tools: CommunityTool[]): string {
   return tools
     .map((t) => {
-      const lines = [
-        `apiVersion: ${COMMUNITY_TOOL_API}`,
-        'kind: CommunityTool',
-        'metadata:',
-        `  name: ${t.metadata.name}`,
-        'spec:',
-        `  displayName: ${JSON.stringify(t.spec.displayName)}`,
-        `  description: ${JSON.stringify(t.spec.description)}`,
-        `  category: ${t.spec.category}`,
-        `  source: ${t.spec.source}`,
-        `  consolePlugin: ${t.spec.consolePlugin}`,
-      ];
-      if (t.spec.git) lines.push(`  git: ${t.spec.git}`);
-      if (t.spec.image) lines.push(`  image: ${t.spec.image}`);
-      if (t.spec.href) lines.push(`  href: ${t.spec.href}`);
-      if (t.spec.icon) lines.push(`  icon: ${JSON.stringify(t.spec.icon)}`);
-      lines.push('  validatedOn:');
-      for (const v of t.spec.validatedOn || []) lines.push(`    - ${JSON.stringify(v)}`);
-      if (t.spec.minOpenShift) lines.push(`  minOpenShift: ${JSON.stringify(t.spec.minOpenShift)}`);
-      if (t.spec.maxOpenShift) lines.push(`  maxOpenShift: ${JSON.stringify(t.spec.maxOpenShift)}`);
-      if (t.spec.deployURL) lines.push(`  deployURL: ${t.spec.deployURL}`);
-      if (t.spec.deployYAML) lines.push(`  deployYAML: ${JSON.stringify(t.spec.deployYAML)}`);
-      if (t.spec.storageClassName) lines.push(`  storageClassName: ${JSON.stringify(t.spec.storageClassName)}`);
-      if (t.spec.defaultChannel) lines.push(`  defaultChannel: ${t.spec.defaultChannel}`);
-      if (t.spec.pinVersion) lines.push(`  pinVersion: ${JSON.stringify(t.spec.pinVersion)}`);
-      if (t.spec.channels && Object.keys(t.spec.channels).length) {
-        lines.push('  channels:');
-        for (const name of Object.keys(t.spec.channels)) {
-          lines.push(`    ${name}: {}`);
-        }
+      const s = t.spec;
+      const spec: Record<string, unknown> = {
+        displayName: str(s.displayName),
+        description: str(s.description),
+        category: str(s.category),
+        source: str(s.source),
+        consolePlugin: str(s.consolePlugin),
+      };
+      if (s.git) spec.git = str(s.git);
+      if (s.image) spec.image = str(s.image);
+      if (s.href) spec.href = str(s.href);
+      if (s.icon) spec.icon = str(s.icon);
+      spec.validatedOn = (s.validatedOn || []).map(str);
+      if (s.minOpenShift) spec.minOpenShift = str(s.minOpenShift);
+      if (s.maxOpenShift) spec.maxOpenShift = str(s.maxOpenShift);
+      if (s.deployURL) spec.deployURL = str(s.deployURL);
+      if (s.deployYAML) spec.deployYAML = str(s.deployYAML);
+      if (s.storageClassName) spec.storageClassName = str(s.storageClassName);
+      if (s.defaultChannel) spec.defaultChannel = str(s.defaultChannel);
+      if (s.pinVersion) spec.pinVersion = str(s.pinVersion);
+      if (s.channels && Object.keys(s.channels).length) {
+        spec.channels = Object.fromEntries(Object.keys(s.channels).map((name) => [name, {}]));
       }
-      if (t.spec.security) lines.push(`  security: ${JSON.stringify(securityToJson(t.spec.security))}`);
-      if (t.spec.versions?.length) {
-        lines.push('  versions:');
-        for (const ver of t.spec.versions) {
-          const ocp = openshiftList(ver);
-          if (ver.version) lines.push(`    - version: ${JSON.stringify(ver.version)}`);
-          else lines.push('    -');
-          lines.push(`      channel: ${ver.channel || t.spec.defaultChannel || DEFAULT_CHANNEL}`);
-          if (ocp.length === 1) {
-            lines.push(`      openshift: ${JSON.stringify(ocp[0])}`);
-          } else if (ocp.length > 1) {
-            lines.push('      openshift:');
-            for (const minor of ocp) lines.push(`        - ${JSON.stringify(minor)}`);
-          }
-          if (ver.minOpenShift) lines.push(`      minOpenShift: ${JSON.stringify(ver.minOpenShift)}`);
-          if (ver.maxOpenShift) lines.push(`      maxOpenShift: ${JSON.stringify(ver.maxOpenShift)}`);
-          if (ver.image) lines.push(`      image: ${ver.image}`);
-          if (ver.gitRef) lines.push(`      gitRef: ${ver.gitRef}`);
-          if (ver.deployURL) lines.push(`      deployURL: ${ver.deployURL}`);
-          if (ver.deployYAML) lines.push(`      deployYAML: ${JSON.stringify(ver.deployYAML)}`);
-          if (ver.minStorefront) lines.push(`      minStorefront: ${JSON.stringify(ver.minStorefront)}`);
-          if (ver.security) lines.push(`      security: ${JSON.stringify(securityToJson(ver.security))}`);
-        }
+      if (s.security) spec.security = securityToJson(s.security);
+      if (s.versions?.length) {
+        spec.versions = s.versions.map((ver) => {
+          const row: Record<string, unknown> = {};
+          if (ver.version) row.version = str(ver.version);
+          row.channel = str(ver.channel || s.defaultChannel || DEFAULT_CHANNEL);
+          const ocp = openshiftList(ver).map(str);
+          if (ocp.length === 1) row.openshift = ocp[0];
+          else if (ocp.length > 1) row.openshift = ocp;
+          if (ver.minOpenShift) row.minOpenShift = str(ver.minOpenShift);
+          if (ver.maxOpenShift) row.maxOpenShift = str(ver.maxOpenShift);
+          if (ver.image) row.image = str(ver.image);
+          if (ver.gitRef) row.gitRef = str(ver.gitRef);
+          if (ver.deployURL) row.deployURL = str(ver.deployURL);
+          if (ver.deployYAML) row.deployYAML = str(ver.deployYAML);
+          if (ver.minStorefront) row.minStorefront = str(ver.minStorefront);
+          if (ver.security) row.security = securityToJson(ver.security);
+          return row;
+        });
       }
-      return lines.join('\n');
+      const doc = { apiVersion: COMMUNITY_TOOL_API, kind: 'CommunityTool', metadata: { name: str(t.metadata.name) }, spec };
+      return dump(doc, { lineWidth: -1, noRefs: true });
     })
-    .join('\n---\n');
+    .join('---\n');
 }

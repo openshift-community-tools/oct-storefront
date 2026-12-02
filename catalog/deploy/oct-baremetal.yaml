@@ -275,6 +275,9 @@ metadata:
   namespace: oct-baremetal
   labels:
     app: discovery-service
+  annotations:
+    # Settings an admin sets for this cluster; the storefront keeps their values on Update.
+    communitytools.io/preserve-env: AUTH_MODE,IMAGE_NAMESPACES,IMAGE_CACHE_EXTERNAL_URL
 spec:
   replicas: 1
   # RWO image-cache cannot attach to two nodes; RollingUpdate deadlocks.

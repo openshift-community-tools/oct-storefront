@@ -143,6 +143,8 @@ export const ExtensionTile: FC<{
               </Button>
             ) : null}
           </>
+        ) : installed && item.enabledUnknown ? (
+          <span className="ct-tile__meta">{t('Installed; whether it is enabled can\'t be read')}</span>
         ) : installed ? (
           <Button variant="link" isInline onClick={onEnable} isDisabled={busy}>
             {t('Enable')}

@@ -15,9 +15,13 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # tags: the security ratchet reads storefront deployURLs at their gitRef tag
       - uses: actions/setup-node@v4
         with:
           node-version: 20
+      - name: PyYAML (scripts/validate-catalog.sh tests)
+        run: python3 -c 'import yaml' 2>/dev/null || pip install pyyaml
       - run: corepack enable
       - run: yarn install --immutable
       - name: Type check

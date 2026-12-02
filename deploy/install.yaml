@@ -446,6 +446,9 @@ metadata:
   labels:
     app: catalog-service
     app.kubernetes.io/part-of: oct-storefront
+  annotations:
+    # Settings an admin sets for this cluster; the storefront keeps their values on Update.
+    communitytools.io/preserve-env: AUTH_MODE,FETCH_YAML_ALLOWED_HOSTS,COMMUNITY_TOOLS_CATALOG_URL
 spec:
   replicas: 1
   selector:
@@ -573,7 +576,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: enable-plugin
-          image: registry.access.redhat.com/ubi9/python-311:latest
+          image: registry.access.redhat.com/ubi9/python-311:9.8-1779945715@sha256:a0bdb55576fc5b8d6704279307817828ef027e1065533ceba133fe9516003a6c
           env:
             - name: PLUGIN_ID
               value: oct-storefront

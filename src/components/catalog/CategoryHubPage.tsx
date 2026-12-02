@@ -29,9 +29,7 @@ import {
   findVersionForSemver,
   pickToolVersion,
 } from '../../utils/catalog-types';
-import {
-  peekDeployYaml,
-} from '../../utils/catalog-actions';
+import { installableDefault, peekDeployYaml, pickerBlockers } from '../../utils/catalog-actions';
 import { isBareMetalHostsTool } from '../../utils/metal3-provisioning';
 import {
   pvcSummariesFromYaml,
@@ -67,6 +65,11 @@ const HUB_COPY: Record<ToolCategory, { title: string; description: string }> = {
   },
 };
 
+/** The preferred choice, or else the first the storefront can install; the preferred one when none can. */
+function firstInstallable(preferred: string, choices: string[], blocked: Record<string, string>): string {
+  return [preferred, ...choices].find((v) => v && !blocked[v]) || preferred;
+}
+
 export const CategoryHubPage: FC<{ category: ToolCategory }> = ({ category }) => {
   const { t } = useTranslation(I18N);
   const copy = HUB_COPY[category];
@@ -87,8 +90,11 @@ export const CategoryHubPage: FC<{ category: ToolCategory }> = ({ category }) =>
       picked.status === 'choose' ||
       picked.status === 'unsupported' ||
       picked.status === 'pinned-incompatible';
-    if (!opts.pickVersion && !needsVersion && !hasPvc && !needsWatchAllNamespaces) {
-      catalog.add(item, picked.version);
+    // One click installs the default pick, or the newest version this storefront can
+    // install when it can't install that one; the picker explains when none can.
+    const oneClick = installableDefault(item.tool, picked.version, catalog.clusterVersion);
+    if (!opts.pickVersion && !needsVersion && !hasPvc && !needsWatchAllNamespaces && oneClick !== null) {
+      catalog.add(item, oneClick);
       return;
     }
     const suggested =
@@ -96,6 +102,9 @@ export const CategoryHubPage: FC<{ category: ToolCategory }> = ({ category }) =>
         ? item.tool.spec.storageClassName
         : suggestedStorageClassFromYaml(yaml);
     const defaultSemver = picked.version?.version || semvers[0] || picked.available[0] || '';
+    const choices = needsVersion ? picked.available : semvers;
+    const { blocked, notes } = pickerBlockers(item.tool, choices, catalog.clusterVersion, needsVersion);
+    const preferred = needsVersion ? picked.available[0] || defaultSemver : defaultSemver;
     setAddConfirm({
       item,
       mode: 'add',
@@ -104,7 +113,9 @@ export const CategoryHubPage: FC<{ category: ToolCategory }> = ({ category }) =>
       available: picked.available,
       versionChoices: semvers,
       unsupported: picked.status !== 'choose' && needsVersion,
-      selectedVersion: needsVersion ? picked.available[0] || defaultSemver : defaultSemver,
+      selectedVersion: firstInstallable(preferred, choices, blocked),
+      blockedVersions: blocked,
+      blockedNotes: notes,
       installedVersion: item.installedVersion,
       needsVersion,
       needsStorageClass: hasPvc,
@@ -129,6 +140,7 @@ export const CategoryHubPage: FC<{ category: ToolCategory }> = ({ category }) =>
       picked.version?.version ||
       semvers[0] ||
       '';
+    const { blocked, notes } = pickerBlockers(item.tool, semvers, catalog.clusterVersion);
     setAddConfirm({
       item,
       mode: 'change',
@@ -137,7 +149,9 @@ export const CategoryHubPage: FC<{ category: ToolCategory }> = ({ category }) =>
       available: picked.available,
       versionChoices: semvers,
       unsupported: false,
-      selectedVersion: defaultSemver,
+      selectedVersion: firstInstallable(defaultSemver, semvers, blocked),
+      blockedVersions: blocked,
+      blockedNotes: notes,
       installedVersion: installed,
       needsVersion: false,
       needsStorageClass: false,
@@ -197,7 +211,16 @@ export const CategoryHubPage: FC<{ category: ToolCategory }> = ({ category }) =>
             {' · '}
             <Link to={POLICY_PAGE}>{t('Cluster policy')}</Link>
           </StackItem>
-          {!catalog.sync.ok ? (
+          {catalog.cacheError ? (
+            <StackItem>
+              <Alert isInline variant="warning" title={t('Can\'t read the catalog cache')}>
+                {t(
+                  'ConfigMap community-tools-cache in oct-storefront: {{reason}}. The bundled catalog is shown; installed versions, stats and the last check are unknown.',
+                  { reason: catalog.cacheError },
+                )}
+              </Alert>
+            </StackItem>
+          ) : !catalog.sync.ok ? (
             <StackItem>
               <Alert isInline variant="info" title={t('Catalog stats are local — public catalog unreachable.')}>
                 {catalog.sync.message ||

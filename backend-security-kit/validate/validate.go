@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 )
 
 var (
@@ -34,11 +35,25 @@ func DNS1123Subdomain(s string) error {
 	return nil
 }
 
+// PathSegment checks a caller-supplied object name that is used as one segment of an
+// API path: not empty, not "." or "..", and no "/", "\\", "%", "?", "#" or control
+// characters. Names such as system:auth-delegator or kube:admin pass; it is not
+// DNS-1123 validation.
+func PathSegment(s string) error {
+	if s == "" || s == "." || s == ".." || strings.ContainsAny(s, "/\\%?#") || strings.IndexFunc(s, unicode.IsControl) >= 0 {
+		return fmt.Errorf("invalid name %q: one path segment, without '/', '\\', '%%', '?', '#' or control characters", s)
+	}
+	return nil
+}
+
 // ProtectedNamespace reports namespaces a tool must never create objects in or delete
-// on a caller's say-so: kube-*, openshift*, default and oct-storefront.
+// on a caller's say-so: kube-*, openshift*, default and oct-storefront, and those of
+// ACM, the multicluster engine and HyperShift (open-cluster-management*,
+// multicluster-engine, hypershift, local-cluster).
 func ProtectedNamespace(ns string) bool {
 	return ns == "default" || ns == "oct-storefront" || strings.HasPrefix(ns, "kube-") || ns == "kube" ||
-		strings.HasPrefix(ns, "openshift")
+		strings.HasPrefix(ns, "openshift") ||
+		strings.HasPrefix(ns, "open-cluster-management") || ns == "multicluster-engine" || ns == "hypershift" || ns == "local-cluster"
 }
 
 // Namespace checks a caller-supplied namespace: a valid name, not protected, and, when
@@ -127,7 +142,10 @@ func SafeArg(s string) error {
 	return nil
 }
 
-var shells = map[string]bool{"sh": true, "bash": true, "zsh": true, "dash": true, "ash": true, "ksh": true}
+var shells = map[string]bool{
+	"sh": true, "bash": true, "zsh": true, "dash": true, "ash": true, "ksh": true,
+	"hush": true, "mksh": true, "fish": true, "csh": true, "tcsh": true,
+}
 
 // wrappers run another program given as an argument.
 var wrappers = map[string]bool{"env": true, "busybox": true, "sudo": true, "nice": true, "nohup": true, "timeout": true, "xargs": true, "stdbuf": true, "setsid": true}
@@ -135,11 +153,17 @@ var wrappers = map[string]bool{"env": true, "busybox": true, "sudo": true, "nice
 // ErrShell is returned by Run for `sh -c`-style invocations.
 var ErrShell = errors.New("running a shell with -c is not allowed; pass the program and its arguments directly")
 
+// ErrEnvOption is returned by Run for `env` with an option before its command.
+var ErrEnvOption = errors.New("env with options (such as -S, -i or -u) is not allowed; set exec.Cmd.Env instead")
+
 // Run executes name with args directly (never through a shell), with a timeout, and
-// returns combined output. It refuses `sh -c ...`, and shells started through common
-// wrappers (`env sh -c`, `busybox sh`). This guard is best-effort: other interpreters
-// (`python3 -c`, `perl -e`) are not blocked. Never let a caller choose the program,
-// and validate every caller-supplied argument with SafeArg and a per-tool allowlist.
+// returns combined output. It refuses `sh -c ...`, shells started through common
+// wrappers (`env sh -c`, `busybox sh`), and `env` with any option before its command
+// (`env -S` splits one argument into a whole command line, such as "sh -c ..."; set
+// the environment with exec.Cmd.Env instead). This guard is best-effort: other
+// interpreters (`python3 -c`, `perl -e`) are not blocked. Never let a caller choose
+// the program, and validate every caller-supplied argument with SafeArg and a
+// per-tool allowlist.
 func Run(ctx context.Context, timeout time.Duration, name string, args ...string) ([]byte, error) {
 	if shells[filepath.Base(name)] {
 		for _, a := range args {
@@ -149,8 +173,17 @@ func Run(ctx context.Context, timeout time.Duration, name string, args ...string
 		}
 	}
 	if wrappers[filepath.Base(name)] {
-		for _, a := range args {
-			if shells[filepath.Base(a)] {
+		cmd := append([]string{name}, args...)
+		for i, a := range cmd {
+			base := filepath.Base(a)
+			if i > 0 && shells[base] {
+				return nil, ErrShell
+			}
+			// env's options come before everything else (NAME=VALUE pairs, the command).
+			if base == "env" && i+1 < len(cmd) && strings.HasPrefix(cmd[i+1], "-") {
+				return nil, ErrEnvOption
+			}
+			if base == "sudo" && sudoShell(cmd[i+1:]) {
 				return nil, ErrShell
 			}
 		}
@@ -161,4 +194,44 @@ func Run(ctx context.Context, timeout time.Duration, name string, args ...string
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	return exec.CommandContext(ctx, name, args...).CombinedOutput()
+}
+
+// sudoShell reports whether sudo's own options (those before its command) include
+// -s/--shell or -i/--login, which start a shell. Options that take a value (-u
+// user, ...) skip it.
+func sudoShell(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--" || !strings.HasPrefix(a, "-") || a == "-":
+			return false // the command follows
+		case strings.HasPrefix(a, "--"):
+			opt, _, hasValue := strings.Cut(a[2:], "=")
+			if opt != "" && (strings.HasPrefix("shell", opt) || strings.HasPrefix("login", opt)) {
+				return true
+			}
+			if !hasValue && sudoLongWithValue[opt] {
+				i++
+			}
+		default:
+			for j := 1; j < len(a); j++ {
+				if a[j] == 's' || a[j] == 'i' {
+					return true
+				}
+				if strings.IndexByte("CDghprTtUu", a[j]) >= 0 { // takes a value: the rest, or the next argument
+					if j == len(a)-1 {
+						i++
+					}
+					break
+				}
+			}
+		}
+	}
+	return false
+}
+
+// sudoLongWithValue are sudo's long options whose value can be the next argument.
+var sudoLongWithValue = map[string]bool{
+	"close-from": true, "chdir": true, "group": true, "host": true, "prompt": true, "chroot": true,
+	"role": true, "type": true, "command-timeout": true, "other-user": true, "user": true,
 }

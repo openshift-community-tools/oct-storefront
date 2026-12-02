@@ -127,19 +127,25 @@ func TestEnforceFailsClosedWhenTheAPIIsDown(t *testing.T) {
 	}
 }
 
-func TestAuditAllowsAndLogs(t *testing.T) {
+func TestAuditAllowsReadsAndLogs(t *testing.T) {
 	s := newSetup(t, auth.Audit, nil)
 	s.api.Allow["dev"] = []string{}
 	for _, p := range []string{"/api/v1/nodes", "/api/v1/unmapped"} {
 		if w := do(s.h, "GET", p, "dev"); w.Code != 200 {
-			t.Fatalf("%s: audit must allow, got %d", p, w.Code)
+			t.Fatalf("%s: audit must allow reads, got %d", p, w.Code)
 		}
 	}
-	if w := do(s.h, "GET", "/api/v1/nodes", ""); w.Code != 200 {
-		t.Fatalf("audit must allow without a token, got %d", w.Code)
+	if w := do(s.h, "GET", "/api/v1/nodes", ""); w.Code != 401 {
+		t.Fatalf("audit must refuse a request without a token, got %d", w.Code)
 	}
-	if n := strings.Count(s.logs.String(), "would be denied"); n != 3 {
-		t.Fatalf("want 3 audit log lines, got %d:\n%s", n, s.logs.String())
+	if w := do(s.h, "POST", "/api/v1/hosts/team-a/h1", "dev"); w.Code != 403 {
+		t.Fatalf("audit must refuse a denied write, got %d", w.Code)
+	}
+	if n := strings.Count(s.logs.String(), "would be denied"); n != 2 {
+		t.Fatalf("want 2 audit log lines, got %d:\n%s", n, s.logs.String())
+	}
+	if n := strings.Count(s.logs.String(), "request denied"); n != 2 {
+		t.Fatalf("want 2 denials logged (no token, write), got %d:\n%s", n, s.logs.String())
 	}
 }
 
@@ -264,6 +270,7 @@ func TestNewRejectsBadTables(t *testing.T) {
 		{{Pattern: "GET /x", Checks: []auth.Check{{Verb: "get"}}}},
 		{{Pattern: "GET /x", Public: true}, {Pattern: "GET /x", Public: true}},
 		{{Pattern: "BAD PATTERN WITH SPACES", Public: true}},
+		{{Pattern: "GET /x", Public: true, Sensitive: true}},
 	}
 	for i, rt := range bad {
 		if _, err := auth.New(auth.Options{Extension: "x", Client: client}, rt); err == nil {
@@ -281,5 +288,102 @@ func TestModeFromEnv(t *testing.T) {
 		if got := auth.ModeFromEnv(); got != want {
 			t.Errorf("%q: got %s want %s", in, got, want)
 		}
+	}
+}
+
+// Review finding K1: a pattern without a method gives one check list to every method,
+// so a read check would let writes through, and a Public one would take writes with no
+// token. New refuses both; a Public write needs PublicWrites.
+func TestNewRequiresMethods(t *testing.T) {
+	_, client := fakeapi.New(t)
+	read := []auth.Check{{Verb: "get", Resource: "nodes"}}
+	for _, c := range []struct {
+		name  string
+		route auth.Route
+		want  string // "" means accepted
+	}{
+		{"checked GET", auth.Route{Pattern: "GET /x", Checks: read}, ""},
+		{"checked POST", auth.Route{Pattern: "POST /x", Checks: read}, ""},
+		{"checked, host and method", auth.Route{Pattern: "DELETE example.com/x", Checks: read}, ""},
+		{"checked, no method", auth.Route{Pattern: "/x", Checks: read}, "has no HTTP method"},
+		{"checked, host but no method", auth.Route{Pattern: "example.com/x", Checks: read}, "has no HTTP method"},
+		{"public GET", auth.Route{Pattern: "GET /x", Public: true}, ""},
+		{"public HEAD", auth.Route{Pattern: "HEAD /x", Public: true}, ""},
+		{"public, no method", auth.Route{Pattern: "/x", Public: true}, "accepts writes without a token"},
+		{"public POST", auth.Route{Pattern: "POST /x", Public: true}, "accepts writes without a token"},
+		{"public POST, PublicWrites", auth.Route{Pattern: "POST /x", Public: true, PublicWrites: true}, ""},
+		{"public, no method, PublicWrites", auth.Route{Pattern: "/x", Public: true, PublicWrites: true}, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			_, err := auth.New(auth.Options{Extension: "x", Client: client, Logger: quiet()}, []auth.Route{c.route})
+			switch {
+			case c.want == "" && err != nil:
+				t.Fatalf("want accepted, got %v", err)
+			case c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)):
+				t.Fatalf("want an error with %q, got %v", c.want, err)
+			}
+		})
+	}
+}
+
+// Review finding: IdentifyUsers looks the username up only for a log line (or a handler)
+// that needs it, and a failed lookup isn't repeated on every request.
+func TestIdentifyUsersLooksUpOnlyWhenNeeded(t *testing.T) {
+	for _, c := range []struct {
+		name        string
+		code        int // TokenReview answers this status (0: normal)
+		requests    [][3]string
+		wantReviews int64
+		wantLogUser bool
+	}{
+		{"served requests look nothing up", 0, [][3]string{{"GET", "/api/v1/hosts/team-a", "dev"}, {"GET", "/api/v1/hosts/team-a", "dev"}}, 0, false},
+		{"a denial looks the name up once (cached)", 0, [][3]string{{"GET", "/api/v1/nodes", "dev"}, {"GET", "/api/v1/nodes", "dev"}}, 1, true},
+		{"a failing TokenReview is not repeated", 403, [][3]string{{"GET", "/api/v1/nodes", "dev"}, {"GET", "/api/v1/nodes", "dev"}, {"GET", "/api/v1/nodes", "dev"}}, 1, false},
+		{"an unknown user is not looked up again", 0, [][3]string{{"GET", "/api/v1/nodes", "nobody"}, {"GET", "/api/v1/nodes", "nobody"}}, 1, false},
+		{"a rejected token is not looked up", 0, [][3]string{{"GET", "/api/v1/nodes", "bogus"}}, 0, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := newSetup(t, auth.Enforce, nil)
+			s.api.Allow["dev"] = []string{"list baremetalhosts team-a"}
+			s.api.Allow["nobody"] = []string{}
+			s.api.Users["dev"] = "alice"
+			s.api.TokenReviewCode = c.code
+			// An app that doesn't ask for the username itself (auth.Username would look it up).
+			h := s.a.Middleware(okHandler)
+			for _, rq := range c.requests {
+				do(h, rq[0], rq[1], rq[2])
+			}
+			if n := s.api.TokenReviews.Load(); n != c.wantReviews {
+				t.Fatalf("%d TokenReviews, want %d", n, c.wantReviews)
+			}
+			if got := strings.Contains(s.logs.String(), "user=alice"); got != c.wantLogUser {
+				t.Fatalf("user in logs: %v, want %v:\n%s", got, c.wantLogUser, s.logs.String())
+			}
+		})
+	}
+}
+
+// Review finding: a request whose client went away doesn't record its user as unknown.
+func TestUsernameLookupIgnoresTheRequestsCancellation(t *testing.T) {
+	s := newSetup(t, auth.Enforce, nil)
+	s.api.Allow["dev"] = []string{}
+	s.api.Users["dev"] = "alice"
+	h := s.a.Middleware(okHandler)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	r := httptest.NewRequest("GET", "/api/v1/nodes", nil).WithContext(ctx)
+	r.Header.Set("Authorization", "Bearer dev")
+	h.ServeHTTP(httptest.NewRecorder(), r)
+
+	s.logs.Reset()
+	if w := do(h, "GET", "/api/v1/nodes", "dev"); w.Code != 403 {
+		t.Fatalf("got %d", w.Code)
+	}
+	if !strings.Contains(s.logs.String(), "user=alice") {
+		t.Fatalf("the user must not be cached as unknown after a cancelled request:\n%s", s.logs.String())
+	}
+	if n := s.api.TokenReviews.Load(); n != 1 {
+		t.Fatalf("%d TokenReviews, want 1 (looked up once, then cached)", n)
 	}
 }
