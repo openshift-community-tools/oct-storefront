@@ -1,0 +1,513 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('@openshift-console/dynamic-plugin-sdk', () => ({
+  consoleFetchJSON: vi.fn(),
+  k8sCreate: vi.fn(),
+  k8sDelete: vi.fn(),
+  k8sGet: vi.fn(),
+  k8sListItems: vi.fn(),
+  k8sPatch: vi.fn(),
+  k8sUpdate: vi.fn(),
+}));
+
+// The catalog files are webpack-loaded YAML text in the app; give vitest the same text.
+vi.mock('../../../catalog/community.yaml', async () => ({ default: (await import('fs')).readFileSync(new URL('../../../catalog/community.yaml', import.meta.url), 'utf8') }));
+vi.mock('../../../catalog/deploy/oct-baremetal.yaml', async () => ({ default: (await import('fs')).readFileSync(new URL('../../../catalog/deploy/oct-baremetal.yaml', import.meta.url), 'utf8') }));
+vi.mock('../../../catalog/deploy/oct-network-bond.yaml', async () => ({ default: (await import('fs')).readFileSync(new URL('../../../catalog/deploy/oct-network-bond.yaml', import.meta.url), 'utf8') }));
+vi.mock('../../../catalog/deploy/oct-banner.yaml', async () => ({ default: (await import('fs')).readFileSync(new URL('../../../catalog/deploy/oct-banner.yaml', import.meta.url), 'utf8') }));
+vi.mock('../../../catalog/deploy/oct-windows-builder.yaml', async () => ({ default: (await import('fs')).readFileSync(new URL('../../../catalog/deploy/oct-windows-builder.yaml', import.meta.url), 'utf8') }));
+vi.mock('../../../catalog/deploy/oct-storage-bench.yaml', async () => ({ default: (await import('fs')).readFileSync(new URL('../../../catalog/deploy/oct-storage-bench.yaml', import.meta.url), 'utf8') }));
+vi.mock('../../../catalog/deploy/oct-odf-macvlans.yaml', async () => ({ default: (await import('fs')).readFileSync(new URL('../../../catalog/deploy/oct-odf-macvlans.yaml', import.meta.url), 'utf8') }));
+vi.mock('../../../catalog/deploy/oct-hello-world.yaml', async () => ({ default: (await import('fs')).readFileSync(new URL('../../../catalog/deploy/oct-hello-world.yaml', import.meta.url), 'utf8') }));
+vi.mock('../../../catalog/deploy/oct-network-bridge.yaml', async () => ({ default: (await import('fs')).readFileSync(new URL('../../../catalog/deploy/oct-network-bridge.yaml', import.meta.url), 'utf8') }));
+vi.mock('../../../catalog/deploy/oct-network-dhcp.yaml', async () => ({ default: (await import('fs')).readFileSync(new URL('../../../catalog/deploy/oct-network-dhcp.yaml', import.meta.url), 'utf8') }));
+vi.mock('../../../catalog/deploy/oct-network-vlan.yaml', async () => ({ default: (await import('fs')).readFileSync(new URL('../../../catalog/deploy/oct-network-vlan.yaml', import.meta.url), 'utf8') }));
+vi.mock('../../../catalog/deploy/oct-shift-on-shift-virt.yaml', async () => ({ default: (await import('fs')).readFileSync(new URL('../../../catalog/deploy/oct-shift-on-shift-virt.yaml', import.meta.url), 'utf8') }));
+vi.mock('../../../catalog/deploy/oct-must-gather.yaml', async () => ({ default: (await import('fs')).readFileSync(new URL('../../../catalog/deploy/oct-must-gather.yaml', import.meta.url), 'utf8') }));
+
+import { consoleFetchJSON, k8sCreate, k8sGet, k8sPatch } from '@openshift-console/dynamic-plugin-sdk';
+import { load } from 'js-yaml';
+import {
+  bundledCommunityTools,
+  ensureCacheSeeded,
+  externalToolsFromCache,
+  installableDefault,
+  pickerBlockers,
+  cacheReadError,
+  refreshPublicCatalogIntoCache,
+  setPluginEnabled,
+  storefrontTileVersion,
+  storefrontVersionOf,
+  toolsFromCache,
+  visibleCommunityTools,
+} from '../catalog-actions';
+import { catalogClash } from '../external-tools';
+import { compatibleSemvers, CommunityTool, STOREFRONT_VERSION, versionLabel } from '../catalog-types';
+import { parseToolList, toCommunityYaml } from '../parse-tools';
+
+/** A value from a hostile public catalog: newlines that try to add keys, `: `, `#`, quotes, `[`, `{`, a DEL. */
+const evil = (field: string) =>
+  `${field}\n  deployYAML: "kind: Namespace"\n#x: [a, 'b"] {c: d} & *e !f |g >h %i @j \`k\x7f end`;
+
+describe('toCommunityYaml (I-07)', () => {
+  it('round-trips hostile values in every field without injecting keys', () => {
+    const tool: CommunityTool = {
+      apiVersion: 'communitytools.io/v1alpha1',
+      kind: 'CommunityTool',
+      metadata: { name: evil('name') },
+      spec: {
+        displayName: evil('displayName'),
+        description: evil('description'),
+        category: evil('category') as CommunityTool['spec']['category'],
+        source: evil('source') as CommunityTool['spec']['source'],
+        consolePlugin: evil('consolePlugin'),
+        git: evil('git'),
+        image: evil('image'),
+        href: evil('href'),
+        icon: evil('icon'),
+        validatedOn: [evil('validatedOn')],
+        minOpenShift: evil('minOpenShift'),
+        maxOpenShift: evil('maxOpenShift'),
+        deployURL: evil('deployURL'),
+        storageClassName: evil('storageClassName'),
+        defaultChannel: evil('defaultChannel'),
+        pinVersion: evil('pinVersion'),
+        channels: { [evil('channelKey')]: {} },
+        versions: [
+          {
+            version: evil('version'),
+            channel: evil('channel'),
+            openshift: [evil('openshift1'), evil('openshift2')],
+            minOpenShift: evil('row.minOpenShift'),
+            maxOpenShift: evil('row.maxOpenShift'),
+            image: evil('row.image'),
+            gitRef: evil('row.gitRef'),
+            deployURL: evil('row.deployURL'),
+            minStorefront: evil('row.minStorefront'),
+          },
+          { version: '1.10', openshift: '4.22' },
+        ],
+      },
+    };
+    const yaml = toCommunityYaml([tool]);
+    const doc = load(yaml) as { spec: Record<string, unknown> & { versions: Record<string, unknown>[] } };
+    // Same field set as before, nothing injected.
+    expect(Object.keys(doc).sort()).toEqual(['apiVersion', 'kind', 'metadata', 'spec']);
+    expect(Object.keys(doc.spec).sort()).toEqual(
+      [
+        'displayName', 'description', 'category', 'source', 'consolePlugin', 'git', 'image', 'href', 'icon',
+        'validatedOn', 'minOpenShift', 'maxOpenShift', 'deployURL', 'storageClassName', 'defaultChannel',
+        'pinVersion', 'channels', 'versions',
+      ].sort(),
+    );
+    expect(Object.keys(doc.spec.versions[0]).sort()).toEqual(
+      ['version', 'channel', 'openshift', 'minOpenShift', 'maxOpenShift', 'image', 'gitRef', 'deployURL', 'minStorefront'].sort(),
+    );
+    expect(doc.spec.versions[1]).toEqual({ version: '1.10', channel: evil('defaultChannel'), openshift: '4.22' });
+
+    const parsed = parseToolList(yaml, 'community');
+    expect(parsed).toHaveLength(1);
+    const back = parsed[0];
+    expect(back.spec.deployYAML).toBeUndefined();
+    expect(back.spec.versions?.[0].deployYAML).toBeUndefined();
+    // Unknown category/source fall back exactly as they would from any other bad value.
+    expect(back.spec.category).toBe('management');
+    expect(back.spec.source).toBe('community');
+    expect(back).toEqual({
+      ...tool,
+      spec: { ...tool.spec, category: 'management', source: 'community', versions: [tool.spec.versions![0], { ...tool.spec.versions![1], channel: evil('defaultChannel') }] },
+    });
+  });
+
+  it('round-trips the bundled catalog unchanged', () => {
+    const tools = bundledCommunityTools();
+    const again = parseToolList(toCommunityYaml(tools), 'community');
+    expect(again.map((t) => t.metadata.name)).toEqual(tools.map((t) => t.metadata.name));
+    expect(toCommunityYaml(again)).toBe(toCommunityYaml(tools));
+    tools.forEach((t, i) => {
+      expect(again[i].spec.image).toBe(t.spec.image);
+      expect(again[i].spec.versions?.map((v) => [v.version, v.image, v.gitRef, v.deployURL])).toEqual(
+        t.spec.versions?.map((v) => [v.version, v.image, v.gitRef, v.deployURL]),
+      );
+    });
+  });
+
+  it('writes nothing for an empty list', () => {
+    expect(toCommunityYaml([])).toBe('');
+  });
+});
+
+describe('cache parsing never throws (I-07)', () => {
+  const corrupt = 'spec: [unclosed\n  - : :';
+
+  it('falls back to the bundled catalog with a warning when community.yaml is corrupt', () => {
+    const warnings: string[] = [];
+    const tools = toolsFromCache({ data: { 'community.yaml': corrupt } }, warnings);
+    expect(tools.map((t) => t.metadata.name)).toEqual(bundledCommunityTools().map((t) => t.metadata.name));
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatch(/community-tools-cache.*community\.yaml.*bundled catalog/);
+    expect(() => toolsFromCache({ data: { 'community.yaml': corrupt } })).not.toThrow();
+  });
+
+  it('shows no external tools, with a warning, when tools.yaml is corrupt', () => {
+    const warnings: string[] = [];
+    expect(externalToolsFromCache({ data: { 'tools.yaml': corrupt } }, warnings)).toEqual([]);
+    expect(warnings[0]).toMatch(/community-tools-external.*tools\.yaml/);
+  });
+
+  it('adds no warning for a readable cache', () => {
+    const warnings: string[] = [];
+    const yaml = toCommunityYaml(bundledCommunityTools().slice(0, 2));
+    expect(toolsFromCache({ data: { 'community.yaml': yaml } }, warnings)).toHaveLength(2);
+    expect(externalToolsFromCache({ data: { 'tools.yaml': yaml } }, warnings)).toHaveLength(2);
+    expect(warnings).toEqual([]);
+  });
+});
+
+describe('visibleCommunityTools (publicCatalog: off)', () => {
+  const publicOnly: CommunityTool = {
+    apiVersion: 'communitytools.io/v1alpha1',
+    kind: 'CommunityTool',
+    metadata: { name: 'oct-public-only' },
+    spec: { displayName: 'Public only', description: '', category: 'network', source: 'community', consolePlugin: 'oct-public-only', validatedOn: ['4.22'] },
+  };
+  const cm = { data: { 'community.yaml': toCommunityYaml([...bundledCommunityTools(), publicOnly]) } };
+  const external = { ...publicOnly, spec: { ...publicOnly.spec, source: 'external' as const } };
+
+  it('hides tools that came only from the public catalog, also from the external clash check', () => {
+    const visible = visibleCommunityTools(cm, 'off');
+    expect(visible.map((t) => t.metadata.name)).toEqual(bundledCommunityTools().map((t) => t.metadata.name));
+    expect(catalogClash(external, [...visible, ...bundledCommunityTools()])).toBeUndefined();
+  });
+
+  it('keeps them otherwise', () => {
+    for (const policy of ['full', 'metadata-only', undefined] as const) {
+      const visible = visibleCommunityTools(cm, policy);
+      expect(visible.map((t) => t.metadata.name)).toContain('oct-public-only');
+      expect(catalogClash(external, visible)).toMatch(/oct-public-only/);
+    }
+  });
+});
+
+describe('pickerBlockers (the version picker disables what would fail)', () => {
+  const bundled = (id: string) => bundledCommunityTools().find((t) => t.metadata.name === id)!;
+
+  it("disables every version but the bundle's for a tool with companions, with one note per reason", () => {
+    const sos = bundled('oct-shift-on-shift-virt');
+    const newer = { version: '9.9.9', channel: 'stable', openshift: '4.22', image: 'quay.io/x/sos:9.9.9-ocp4.22' };
+    const ownManifest = { ...newer, version: '0.0.1', deployURL: 'https://example.com/sos-0.0.1.yaml' };
+    const tool = { ...sos, spec: { ...sos.spec, versions: [...sos.spec.versions!, newer, ownManifest] } };
+    const semvers = compatibleSemvers(tool.spec, '4.22');
+    const [newest, bundleVersion, ...older] = semvers.filter((v) => v !== '0.0.1');
+    const { blocked, notes } = pickerBlockers(tool, semvers, '4.22');
+    expect(newest).toBe('9.9.9');
+    expect(Object.keys(blocked).sort()).toEqual([newest, ...older].sort());
+    expect(blocked[bundleVersion]).toBeUndefined();
+    expect(blocked['0.0.1']).toBeUndefined();
+    expect(notes).toEqual([
+      blocked[newest],
+      `${blocked[older[0]]} The same applies to ${older.slice(1).join(', ')}.`,
+    ]);
+    expect(notes[0]).toMatch(/9\.9\.9 needs a newer Community Tools Storefront/);
+    expect(notes[1]).toMatch(/can't be installed by this storefront/);
+  });
+
+  it('checks row labels when the cluster version is unknown', () => {
+    const sos = bundled('oct-shift-on-shift-virt');
+    const labels = sos.spec.versions!.map(versionLabel);
+    const { blocked } = pickerBlockers(sos, labels, '', true);
+    expect(labels.filter((l) => !blocked[l]).every((l) => l.startsWith(`${compatibleSemvers(sos.spec, '')[0]} `))).toBe(true);
+    expect(Object.keys(blocked).length).toBeGreaterThan(0);
+  });
+
+  it('one-click Add falls back from a blocked default to the newest installable version, or to none', () => {
+    const sos = bundled('oct-shift-on-shift-virt');
+    const newer = { version: '9.9.9', channel: 'stable', openshift: '4.22', image: 'quay.io/x/sos:9.9.9-ocp4.22' };
+    const tool = { ...sos, spec: { ...sos.spec, versions: [...sos.spec.versions!, newer] } };
+    const bundleVersion = compatibleSemvers(sos.spec, '4.22')[0];
+    expect(installableDefault(tool, newer, '4.22')?.version).toBe(bundleVersion);
+    const ok = sos.spec.versions!.find((v) => v.version === bundleVersion);
+    expect(installableDefault(tool, ok, '4.22')).toBe(ok);
+    const onlyNewer = { ...sos, spec: { ...sos.spec, versions: [newer] } };
+    expect(installableDefault(onlyNewer, newer, '4.22')).toBeNull();
+  });
+
+  it('disables nothing for a plugin-only tool', () => {
+    const bond = bundled('oct-network-bond');
+    expect(pickerBlockers(bond, compatibleSemvers(bond.spec, '4.22'), '4.22')).toEqual({ blocked: {}, notes: [] });
+  });
+});
+
+type Patch = { op: string; path: string; value?: unknown };
+const patchOps = (call: number) => (vi.mocked(k8sPatch).mock.calls[call][0] as unknown as { data: Patch[] }).data;
+const getMock = vi.mocked(k8sGet) as unknown as ReturnType<typeof vi.fn>;
+
+describe('ensureCacheSeeded (F-12)', () => {
+  beforeEach(() => {
+    vi.mocked(k8sPatch).mockReset();
+    getMock.mockReset();
+  });
+  const cache = (data: Record<string, string>) => getMock.mockResolvedValue({ metadata: { name: 'community-tools-cache' }, data });
+
+  it('does not re-seed when the cache was seeded by a newer storefront (an old tab)', async () => {
+    cache({ 'community.yaml': 'x', 'bundled-version': '99.0.0' });
+    await ensureCacheSeeded();
+    expect(k8sPatch).not.toHaveBeenCalled();
+  });
+
+  it('does not re-seed the same version', async () => {
+    cache({ 'community.yaml': 'x', 'bundled-version': STOREFRONT_VERSION });
+    await ensureCacheSeeded();
+    expect(k8sPatch).not.toHaveBeenCalled();
+  });
+
+  it('re-seeds after an upgrade and keeps installed.json', async () => {
+    cache({ 'community.yaml': 'x', 'bundled-version': '1.0.0', 'installed.json': '{"oct-a":{"version":"1.0.0"}}' });
+    await ensureCacheSeeded();
+    const ops = patchOps(0);
+    const byPath = Object.fromEntries(ops.map((o) => [o.path, o.value]));
+    expect(byPath['/data/bundled-version']).toBe(STOREFRONT_VERSION);
+    expect(byPath['/data/installed.json']).toBe('{"oct-a":{"version":"1.0.0"}}');
+    expect(byPath['/data/community.yaml']).not.toBe('x');
+  });
+
+  it('re-seeds a cache without a bundled-version', async () => {
+    cache({ 'community.yaml': 'x' });
+    await ensureCacheSeeded();
+    expect(k8sPatch).toHaveBeenCalledTimes(1);
+  });
+
+  it('seeds an empty cache the first time', async () => {
+    cache({});
+    await ensureCacheSeeded();
+    const byPath = Object.fromEntries(patchOps(0).map((o) => [o.path, o.value]));
+    expect(byPath['/data/bundled-version']).toBe(STOREFRONT_VERSION);
+    expect(byPath['/data/stats.json']).toBe('{}');
+  });
+});
+
+describe('refreshPublicCatalogIntoCache from an older tab (F-12)', () => {
+  let cacheData: Record<string, string>;
+  beforeEach(() => {
+    vi.mocked(k8sPatch).mockReset();
+    getMock.mockReset();
+    getMock.mockImplementation(async ({ name }: { name: string }) => {
+      if (name !== 'community-tools-cache') throw Object.assign(new Error('not found'), { json: { code: 404 } });
+      return { metadata: { name }, data: cacheData };
+    });
+    vi.mocked(consoleFetchJSON).mockResolvedValue({ extensions: [{ id: 'oct-banner', downloads: 7 }] });
+  });
+  const written = () => patchOps(0).map((o) => o.path).sort();
+
+  it('updates only the stats and the sync status when the cache was seeded by a newer storefront', async () => {
+    cacheData = { 'community.yaml': 'newer catalog', 'bundled-version': '99.0.0' };
+    expect((await refreshPublicCatalogIntoCache(true)).ok).toBe(true);
+    expect(written()).toEqual(['/data/stats.json', '/data/sync.json']);
+    expect(JSON.parse(patchOps(0).find((o) => o.path === '/data/stats.json')!.value as string)['oct-banner'].publicDownloads).toBe(7);
+  });
+
+  it('follows a storefront changed back to an older version (installed.json), so its catalog never freezes', async () => {
+    const installed = (version: string) => JSON.stringify({ 'oct-storefront': { version, channel: 'stable' } });
+    cacheData = { 'community.yaml': 'x', 'bundled-version': '99.0.0', 'installed.json': installed(STOREFRONT_VERSION) };
+    await refreshPublicCatalogIntoCache(true);
+    expect(written()).toEqual(['/data/community.yaml', '/data/stats.json', '/data/sync.json']);
+
+    vi.mocked(k8sPatch).mockReset();
+    cacheData = { 'community.yaml': 'x', 'bundled-version': '1.0.0', 'installed.json': installed('99.0.0') };
+    await refreshPublicCatalogIntoCache(true);
+    expect(written()).toEqual(['/data/stats.json', '/data/sync.json']);
+  });
+
+  describe('the deployed storefront version is the truth (E2E B3)', () => {
+    const deployment = (image: string) => ({ metadata: { name: 'oct-storefront' }, spec: { template: { spec: { containers: [{ name: 'plugin', image }] } } } });
+    const serve = (image: string) =>
+      getMock.mockImplementation(async ({ model, name }: { model: { kind: string }; name: string }) => {
+        if (name === 'community-tools-cache') return { metadata: { name, resourceVersion: String(rv) }, data: cacheData };
+        if (model.kind === 'Deployment' && name === 'oct-storefront') return deployment(image);
+        throw Object.assign(new Error('not found'), { json: { code: 404 } });
+      });
+    const installed = (version: string) => JSON.stringify({ 'oct-storefront': { version, channel: 'stable' } });
+    let rv = 5;
+    beforeEach(() => {
+      rv = 5;
+    });
+
+    it('the storefront tile shows the deployed version, else its record, else this tab\'s', () => {
+      expect(storefrontTileVersion('9.0.0', '8.0.0')).toBe('9.0.0');
+      expect(storefrontTileVersion(undefined, '8.0.0')).toBe('8.0.0');
+      expect(storefrontTileVersion(undefined, undefined)).toBe(STOREFRONT_VERSION);
+    });
+
+    it('a cache that is not seeded yet (404) is not a read error; a 403 is', () => {
+      expect(cacheReadError(undefined)).toBe('');
+      expect(cacheReadError(Object.assign(new Error('not found'), { json: { code: 404 } }))).toBe('');
+      expect(cacheReadError(Object.assign(new Error('x'), { json: { code: 403, message: 'configmaps is forbidden' } }))).toBe('configmaps is forbidden');
+    });
+
+    it('reads the version from the plugin image tag; a dev tag is unknown', () => {
+      expect(storefrontVersionOf(deployment('quay.io/o/oct-storefront:1.6.3-ocp4.22') as never)).toEqual({ version: '1.6.3', image: 'quay.io/o/oct-storefront:1.6.3-ocp4.22' });
+      expect(storefrontVersionOf(deployment('quay.io/o/oct-storefront:dev') as never)).toBeUndefined();
+    });
+
+    it('a tab older than the deployed storefront never rewrites community.yaml, whatever installed.json says', async () => {
+      serve('quay.io/o/oct-storefront:99.0.0-ocp4.22');
+      cacheData = { 'community.yaml': 'x', 'bundled-version': '1.0.0', 'installed.json': installed(STOREFRONT_VERSION) };
+      await refreshPublicCatalogIntoCache(true);
+      expect(written()).not.toContain('/data/community.yaml');
+      // The stale record follows the deployed version: re-read, written only if unchanged since.
+      expect(patchOps(1)[0]).toEqual({ op: 'test', path: '/metadata/resourceVersion', value: '5' });
+      const record = JSON.parse(patchOps(1)[1].value as string);
+      expect(record['oct-storefront']).toEqual({ version: '99.0.0', channel: 'stable', image: 'quay.io/o/oct-storefront:99.0.0-ocp4.22' });
+    });
+
+    it('a conflicting change to the cache re-reads it once before refreshing the record', async () => {
+      serve('quay.io/o/oct-storefront:99.0.0-ocp4.22');
+      cacheData = { 'community.yaml': 'x', 'bundled-version': '1.0.0', 'installed.json': installed('1.0.0') };
+      vi.mocked(k8sPatch)
+        .mockResolvedValueOnce({}) // stats and sync
+        .mockImplementationOnce(async () => {
+          // Someone recorded another tool in between.
+          cacheData = { ...cacheData, 'installed.json': JSON.stringify({ ...JSON.parse(installed('1.0.0')), 'oct-a': { version: '2.0.0' } }) };
+          rv = 6;
+          throw Object.assign(new Error('test failed'), { json: { code: 422 } });
+        })
+        .mockResolvedValue({});
+      await refreshPublicCatalogIntoCache(true);
+      expect(patchOps(2)[0]).toEqual({ op: 'test', path: '/metadata/resourceVersion', value: '6' });
+      expect(Object.keys(JSON.parse(patchOps(2)[1].value as string)).sort()).toEqual(['oct-a', 'oct-storefront']);
+    });
+
+    it('a storefront changed back to an older version keeps syncing (deployed equals the running tab)', async () => {
+      serve(`quay.io/o/oct-storefront:${STOREFRONT_VERSION}-ocp4.22`);
+      cacheData = { 'community.yaml': 'x', 'bundled-version': '99.0.0', 'installed.json': installed(STOREFRONT_VERSION) };
+      await refreshPublicCatalogIntoCache(true);
+      expect(written()).toEqual(['/data/community.yaml', '/data/stats.json', '/data/sync.json']);
+    });
+
+    it('falls back to installed.json and bundled-version when the deployed version is unknown', async () => {
+      serve('quay.io/o/oct-storefront:dev');
+      cacheData = { 'community.yaml': 'x', 'bundled-version': '1.0.0', 'installed.json': installed('99.0.0') };
+      await refreshPublicCatalogIntoCache(true);
+      expect(written()).toEqual(['/data/stats.json', '/data/sync.json']);
+    });
+  });
+
+  it('rewrites community.yaml from the storefront that seeded it, or a newer one', async () => {
+    for (const seeded of [STOREFRONT_VERSION, '1.0.0']) {
+      vi.mocked(k8sPatch).mockReset();
+      cacheData = { 'community.yaml': 'x', 'bundled-version': seeded };
+      await refreshPublicCatalogIntoCache(true);
+      expect(written()).toEqual(['/data/community.yaml', '/data/stats.json', '/data/sync.json']);
+    }
+  });
+});
+
+describe('a cache that cannot be read is not treated as missing (E2E B2)', () => {
+  beforeEach(() => {
+    vi.mocked(k8sPatch).mockReset();
+    vi.mocked(k8sCreate).mockReset();
+    getMock.mockReset();
+    getMock.mockImplementation(async ({ name }: { name: string }) => {
+      if (name === 'community-tools-cache') throw Object.assign(new Error('configmaps "community-tools-cache" is forbidden'), { json: { code: 403 } });
+      throw Object.assign(new Error('not found'), { json: { code: 404 } });
+    });
+    vi.mocked(consoleFetchJSON).mockResolvedValue({ extensions: [] });
+  });
+
+  it('seeding and syncing surface the 403 instead of trying to create the ConfigMap', async () => {
+    await expect(ensureCacheSeeded()).rejects.toThrow(/forbidden/);
+    await expect(refreshPublicCatalogIntoCache(true)).rejects.toThrow(/forbidden/);
+    expect(k8sCreate).not.toHaveBeenCalled();
+    expect(k8sPatch).not.toHaveBeenCalled();
+  });
+
+  it('a cache that does not exist is still created', async () => {
+    getMock.mockImplementation(async () => {
+      throw Object.assign(new Error('not found'), { json: { code: 404 } });
+    });
+    vi.mocked(k8sCreate).mockResolvedValue({});
+    await ensureCacheSeeded();
+    expect(k8sCreate).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('setPluginEnabled (F-11)', () => {
+  let rv = 0;
+  let plugins: string[] | undefined;
+  beforeEach(() => {
+    vi.useFakeTimers();
+    rv = 1;
+    plugins = ['oct-storefront'];
+    getMock.mockReset();
+    getMock.mockImplementation(async () => ({
+      metadata: { name: 'cluster', resourceVersion: String(rv) },
+      spec: plugins ? { plugins: [...plugins] } : {},
+    }));
+    vi.mocked(k8sPatch).mockReset();
+    vi.mocked(k8sPatch).mockResolvedValue({});
+  });
+  afterEach(() => vi.useRealTimers());
+  const conflict = (code: number) => Object.assign(new Error('changed'), { json: { code } });
+  /** Runs it through every backoff wait; resolves to the error it threw, if any. */
+  const settle = async (p: Promise<void>) => {
+    const out = p.then(() => undefined, (e: Error) => e);
+    await vi.runAllTimersAsync();
+    return out;
+  };
+
+  it('replaces spec.plugins only if spec.plugins is unchanged since it was read (status writes do not conflict)', async () => {
+    await setPluginEnabled('oct-a', true);
+    expect(patchOps(0)).toEqual([
+      { op: 'test', path: '/spec/plugins', value: ['oct-storefront'] },
+      { op: 'replace', path: '/spec/plugins', value: ['oct-storefront', 'oct-a'] },
+    ]);
+  });
+
+  it('adds spec.plugins only if the Console is unchanged when it has none', async () => {
+    plugins = undefined;
+    await setPluginEnabled('oct-a', true);
+    expect(patchOps(0)).toEqual([
+      { op: 'test', path: '/metadata/resourceVersion', value: '1' },
+      { op: 'add', path: '/spec/plugins', value: ['oct-a'] },
+    ]);
+  });
+
+  it('re-reads and keeps a plugin another writer added in between (422 test failure, 409 conflict)', async () => {
+    vi.mocked(k8sPatch)
+      .mockImplementationOnce(async () => {
+        // Someone else enables oct-operator after our read.
+        plugins = ['oct-storefront', 'oct-operator'];
+        rv = 2;
+        throw conflict(422);
+      })
+      .mockRejectedValueOnce(conflict(409))
+      .mockResolvedValue({});
+    expect(await settle(setPluginEnabled('oct-storefront', false))).toBeUndefined();
+    expect(k8sPatch).toHaveBeenCalledTimes(3);
+    expect(patchOps(2)).toEqual([
+      { op: 'test', path: '/spec/plugins', value: ['oct-storefront', 'oct-operator'] },
+      { op: 'replace', path: '/spec/plugins', value: ['oct-operator'] },
+    ]);
+  });
+
+  it('waits 200, 400 and 800 ms before the retries, then gives up', async () => {
+    vi.mocked(k8sPatch).mockRejectedValue(conflict(409));
+    const done = setPluginEnabled('oct-a', true).then(() => undefined, (e: Error) => e);
+    const calls = () => vi.mocked(k8sPatch).mock.calls.length;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls()).toBe(1);
+    for (const [wait, after] of [[200, 2], [400, 3], [800, 4]]) {
+      await vi.advanceTimersByTimeAsync(wait - 1);
+      expect(calls()).toBe(after - 1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(calls()).toBe(after);
+    }
+    expect((await done)?.message).toBe('changed');
+  });
+
+  it('does not retry other errors', async () => {
+    vi.mocked(k8sPatch).mockRejectedValue(conflict(403));
+    expect((await settle(setPluginEnabled('oct-a', true)))?.message).toBe('changed');
+    expect(k8sPatch).toHaveBeenCalledTimes(1);
+  });
+});

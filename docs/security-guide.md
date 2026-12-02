@@ -9,7 +9,7 @@ Nothing in this guide is required. With no configuration, the storefront behaves
 | Layer | What it does | Who enforces it | Default |
 |---|---|---|---|
 | **Install review and storefront policy** | Shows what a tool will create before you install it; can warn about or refuse installs that break your rules. | The storefront UI (advisory: an admin can still apply the YAML by hand). | Review for anything beyond a plain plugin; warn, never block. |
-| **Backend checks** | Extension backends check the signed-in user's permissions on every request. | Each backend (`backend-security-kit`). | Existing backends in `audit` (log only); new ones in `enforce`. |
+| **Backend checks** | Extension backends check the signed-in user's permissions on every request. | Each backend (`backend-security-kit`). | Writes always enforced. Reads: existing backends in `audit` (log only), new ones in `enforce`. |
 | **Admission policy pack** | The API server rejects Community Tools objects that break your rules, however they are applied. | Kubernetes (ValidatingAdmissionPolicy). | Not installed. |
 
 A sensible order: read the review screen on your next installs, look at the policy page, then turn on backend checks one extension at a time, then roll out the admission pack.
@@ -116,7 +116,12 @@ The full list of settings is in [security-model.md, "Cluster policy"](security-m
 
 ## 4. Turning on backend checks (audit → enforce)
 
-Some extensions have a backend service that the console calls through a proxy: today the storefront's catalog-service, Bare Metal's discovery-service and Shift-on-Shift's orchestrator. With `backend-security-kit`, each request is checked against the signed-in user's own permissions (a SelfSubjectAccessReview per route). Existing extensions ship in **audit**: every request is still allowed, and requests that enforce would refuse are logged. Turn on **enforce** per extension once the logs are clean.
+Some extensions have a backend service that the console calls through a proxy: today the storefront's catalog-service, Bare Metal's discovery-service and Shift-on-Shift's orchestrator. With `backend-security-kit`, each request is checked against the signed-in user's own permissions (a SelfSubjectAccessReview per route).
+
+- **Writes are always checked**, whatever the mode: every method except GET and HEAD (POST, PUT, PATCH, DELETE). So are routes the extension marks sensitive, such as credential or kubeconfig downloads. A request without a valid user token is always refused.
+- **The mode decides what happens to reads.** Existing extensions ship in **audit**: a read the user isn't allowed to do is still served, and logged. Turn on **enforce** per extension once the logs are clean.
+
+This is how backends built with backend-security-kit v0.3.0 or later behave; with older kits, audit serves every request, writes included.
 
 **Step 1: use the tool normally for a while, then read the backend's audit log.**
 
@@ -136,9 +141,11 @@ backends:
     authMode: enforce
 ```
 
-The backend picks the change up within about a minute; no restart is needed. A denied request then gets an HTTP error with the same `reason` as the audit line, the tool shows that error, and the log says `request denied`.
+The backend picks the change up within about a minute; no restart is needed, and a backend that starts reads the policy before serving. A denied request then gets an HTTP error with the same `reason` as the audit line, the tool shows that error, and the log says `request denied` (refused writes already do in audit).
 
-**Going back:** set `authMode: audit` (or remove the entry) for that extension. `off` is not accepted: the policy can only choose between logging and enforcing.
+If the policy can't be read, or isn't valid YAML, backends keep the modes they last read and log an error; deleting the ConfigMap removes every override.
+
+**Going back:** set `authMode: audit` (or remove the entry) for that extension; writes stay checked. `off` is not accepted: the policy can only choose between logging and enforcing failed reads.
 
 New extensions ship in enforce. Setting one of them to `audit` is a temporary workaround while a permission problem is fixed.
 
@@ -217,10 +224,10 @@ Installing a tool still needs the permissions of the tool's own manifests, which
 | Install manifest comes from _host_, which is not an allowed host. | Review screen | Add the host to `allowedDeployHosts`, or don't install it. |
 | Could not read the policy: defaults apply | Policy page, banner | The ConfigMap couldn't be read or isn't valid YAML. Fix it with `oc -n oct-storefront get configmap community-tools-policy -o yaml`. |
 | Problems in the policy | Policy page | Listed values were ignored and their defaults apply. |
-| `needs <verb> <resource> (<group>) in namespace <ns>` or `… cluster-wide` (HTTP 403) | A tool's page, backend log `request denied` | The backend is in enforce and the user lacks that permission. Grant it with RBAC if the user should have it. To unblock while investigating, set the extension's `authMode: audit`. |
+| `needs <verb> <resource> (<group>) in namespace <ns>` or `… cluster-wide` (HTTP 403) | A tool's page, backend log `request denied` | The user lacks that permission, and the request was a write, a sensitive route, or a read with the backend in enforce. Grant it with RBAC if the user should have it. For a read, setting the extension's `authMode: audit` unblocks it while you investigate; writes are always checked. |
 | `no user token (the ConsolePlugin proxy needs authorization: UserToken)` (HTTP 401) | A tool's page or backend log | The tool's ConsolePlugin proxy doesn't forward the user's identity. Reinstall or update the tool; if it persists, report it to the maintainer. |
 | `could not check permissions` (HTTP 503) | A tool's page | The backend couldn't reach the API server for the access review. Check the backend's logs and the API server. |
-| `cluster policy: problems in backends` / `could not read the cluster policy; keeping the last auth-mode overrides` | Backend log | A `backends` entry is invalid, or the policy couldn't be read. The backend keeps its last good modes. |
+| `cluster policy: problems in backends` / `could not read the cluster policy; keeping the last auth-mode overrides` / `… keeping the last good auth-mode overrides` / `could not read the cluster policy at startup` | Backend log | A `backends` entry is invalid (that entry is ignored), or the policy couldn't be read or isn't valid YAML (the backend keeps its last good modes; at startup, reads follow its `AUTH_MODE` until the policy can be read). |
 | Community Tools extension _X_ is not approved to create Routes (…); add it to approvedRoutes in oct-admission-params | `oc` or install error | Admission pack. Add the extension to `approvedRoutes` if you allow it. |
 | Community Tools extension _X_ uses images outside allowedRegistries: … | `oc` or install error | Admission pack. Add the registry to `allowedRegistries` in `oct-admission-params`. |
 | Community Tools extension _X_ must pin images by digest: … | `oc` or install error | Admission pack with `requireDigest: "true"`. |

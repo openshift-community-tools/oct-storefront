@@ -164,6 +164,8 @@ export type CatalogItem = {
   stats: ExtensionStats;
   installed: boolean;
   enabled: boolean;
+  /** The Console config can't be read, so whether an installed tool is enabled is unknown. */
+  enabledUnknown?: boolean;
   installedVersion?: string;
   updateAvailable?: ToolVersion;
   /** Newer version this storefront cannot install yet (see installBlocker). */
@@ -294,19 +296,41 @@ export function versionMatchesCluster(row: ToolVersion, clusterMinor: string): b
   return list.length === 0;
 }
 
+/**
+ * SemVer 2.0 precedence: `1.2.0-rc.1 < 1.2.0 < 1.2.1`. Pre-release identifiers
+ * compare one by one (numbers numerically and below text); build metadata
+ * (`+...`) is ignored. A string that isn't a semver counts as 0.0.0.
+ */
 export function compareSemver(a: string, b: string): number {
   const pa = parseSemver(a);
   const pb = parseSemver(b);
   for (let i = 0; i < 3; i += 1) {
-    if (pa[i] !== pb[i]) return pa[i] - pb[i];
+    if (pa.core[i] !== pb.core[i]) return pa.core[i] - pb.core[i];
   }
-  return 0;
+  return comparePrerelease(pa.pre, pb.pre);
 }
 
-function parseSemver(v: string): [number, number, number] {
-  const m = (v || '').trim().match(/^v?(\d+)\.(\d+)\.(\d+)/);
-  if (!m) return [0, 0, 0];
-  return [parseInt(m[1], 10) || 0, parseInt(m[2], 10) || 0, parseInt(m[3], 10) || 0];
+function parseSemver(v: string): { core: [number, number, number]; pre: string[] } {
+  const m = (v || '').trim().match(/^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?/);
+  if (!m) return { core: [0, 0, 0], pre: [] };
+  return {
+    core: [parseInt(m[1], 10) || 0, parseInt(m[2], 10) || 0, parseInt(m[3], 10) || 0],
+    pre: m[4] ? m[4].split('.') : [],
+  };
+}
+
+function comparePrerelease(a: string[], b: string[]): number {
+  // A release (no pre-release) is newer than any of its pre-releases.
+  if (!a.length || !b.length) return b.length - a.length;
+  for (let i = 0; i < Math.min(a.length, b.length); i += 1) {
+    const an = /^\d+$/.test(a[i]);
+    const bn = /^\d+$/.test(b[i]);
+    if (an && bn && Number(a[i]) !== Number(b[i])) return Number(a[i]) - Number(b[i]);
+    if (a[i] === b[i] || (an && bn)) continue;
+    if (an !== bn) return an ? -1 : 1;
+    return a[i] < b[i] ? -1 : 1;
+  }
+  return a.length - b.length;
 }
 
 export function toolVersions(spec: CommunityToolSpec): ToolVersion[] {

@@ -4,10 +4,10 @@
  * Derives each bundle's security profile (src/utils/security-profile.ts, the same
  * code the storefront uses) and compares its findings with the committed baseline.
  * "Bundles" are everything the storefront can install: catalog/deploy/<tool>.yaml,
- * inline deployYAML on a catalog row or tool, and deployURLs that point into this
- * repository on GitHub (mapped to the local file). A deployURL elsewhere can't be
- * checked here and fails --strict
- * (catalog/security-baseline.json). Existing findings are tolerated; only NEW ones
+ * inline deployYAML on a catalog row or tool, and deployURLs into this repository on
+ * GitHub at the row's own gitRef tag (read from git at that tag; see scripts/repo-url.ts).
+ * Any other deployURL can't be checked here and fails --strict. Findings are compared
+ * with the baseline (catalog/security-baseline.json). Existing findings are tolerated; only NEW ones
  * are reported as such ("ratchet"), so CI can tighten without breaking current tools.
  *
  *   yarn security-check                    report; exits 1 only on a hard rule (below)
@@ -39,9 +39,10 @@ import { loadAll } from 'js-yaml';
 import { readdirSync, readFileSync, writeFileSync, existsSync } from 'fs';
 import { join } from 'path';
 import { canonicalBundle } from '../src/utils/bundle-fingerprint';
-import { compareSemver } from '../src/utils/catalog-types';
+import { compareSemver, STOREFRONT_VERSION } from '../src/utils/catalog-types';
 import { parseToolList } from '../src/utils/parse-tools';
 import { deriveProfile, findingKeys, levelRank, parseBundle, SecurityProfile } from '../src/utils/security-profile';
+import { readRepoURL } from './repo-url';
 
 const ROOT = join(__dirname, '..');
 const DEPLOY_DIR = join(ROOT, 'catalog', 'deploy');
@@ -67,19 +68,14 @@ function loadBaseline(): Baseline {
   return JSON.parse(readFileSync(BASELINE, 'utf8')) as Baseline;
 }
 
-/**
- * deployURLs into this repository, any ref: checked against the local file. The
- * repository moved from OOsemka to openshift-community-tools; GitHub redirects the
- * old URLs, so both owners count as this repository.
- */
-const REPO_RAW = /^https:\/\/raw\.githubusercontent\.com\/(?:openshift-community-tools|OOsemka)\/oct-storefront\/[^/]+\/(.+)$/;
 const sha = (t: string) => createHash('sha256').update(t).digest('hex');
 
 // Every bundle the storefront could install, keyed by an id: "<tool>" for
 // catalog/deploy/<tool>.yaml, "<tool> inline <hash>" for inline deployYAML (same
 // content on several rows is one bundle), "<tool> <path>" for a deployURL into
-// this repository.
+// this repository (one bundle per file, whatever tags the rows point at; see below).
 const bundleText: Record<string, string> = {};
+const repoFiles: Record<string, { version: string; ref: string; text: string }[]> = {};
 const bundleTool: Record<string, string> = {};
 const remoteUnchecked: string[] = [];
 for (const file of readdirSync(DEPLOY_DIR).filter((f) => f.endsWith('.yaml')).sort()) {
@@ -91,8 +87,14 @@ const tools = existsSync(CATALOG) ? parseToolList(readFileSync(CATALOG, 'utf8'),
 for (const t of tools) {
   const tool = t.metadata.name;
   const sources = [
-    { label: 'spec', deployYAML: t.spec.deployYAML, deployURL: t.spec.deployURL },
-    ...(t.spec.versions || []).map((v) => ({ label: `${v.version || '?'} (${([] as string[]).concat((v.openshift as unknown as string[] | string) || []).join(',')})`, deployYAML: v.deployYAML, deployURL: v.deployURL })),
+    { label: 'spec', deployYAML: t.spec.deployYAML, deployURL: t.spec.deployURL, version: undefined, gitRef: undefined },
+    ...(t.spec.versions || []).map((v) => ({
+      label: `${v.version || '?'} (${([] as string[]).concat((v.openshift as unknown as string[] | string) || []).join(',')})`,
+      deployYAML: v.deployYAML,
+      deployURL: v.deployURL,
+      version: v.version,
+      gitRef: v.gitRef,
+    })),
   ];
   for (const src of sources) {
     if (src.deployYAML?.trim()) {
@@ -100,35 +102,52 @@ for (const t of tools) {
       bundleText[id] = src.deployYAML;
       bundleTool[id] = tool;
     } else if (src.deployURL) {
-      const m = REPO_RAW.exec(src.deployURL);
-      const path = m ? join(ROOT, m[1]) : '';
-      if (m && existsSync(path)) {
-        const id = `${tool} ${m[1]}`;
-        bundleText[id] = readFileSync(path, 'utf8');
+      const file = readRepoURL(ROOT, src.deployURL, src, STOREFRONT_VERSION);
+      if ('text' in file) {
+        const id = `${tool} ${file.path}`;
+        (repoFiles[id] ||= []).push({ version: src.version || '', ref: file.ref, text: file.text });
         bundleTool[id] = tool;
       } else {
-        remoteUnchecked.push(`${tool} ${src.label}: ${src.deployURL}`);
+        remoteUnchecked.push(`${tool} ${src.label}: ${src.deployURL} (${file.reason})`);
       }
     }
   }
 }
+// A file several rows install at different tags is one bundle, so the baseline and the
+// declaration review don't grow with every release: its text (and fingerprint) is the
+// newest row's, the one Update installs, and the other tags' distinct contents are
+// checked with it (their findings count for the bundle; see findingsOf).
+const olderTexts: Record<string, { label: string; text: string }[]> = {};
+for (const [id, files] of Object.entries(repoFiles)) {
+  files.sort((a, b) => compareSemver(b.version, a.version));
+  bundleText[id] = files[0].text;
+  const seen = new Set([files[0].text]);
+  olderTexts[id] = files.filter((f) => !seen.has(f.text) && seen.add(f.text)).map((f) => ({ label: `${id}@${f.ref}`, text: f.text }));
+}
+const allTexts = (id: string) => [{ label: id, text: bundleText[id] }, ...(olderTexts[id] || [])];
+
 // A bundle that doesn't parse would derive as an empty, "plugin"-level profile (the
 // derivation never throws), so an invalid manifest could look harmless. Fail instead.
 const unparsable: string[] = [];
-for (const id of Object.keys(bundleText).sort()) {
+for (const { label, text } of Object.keys(bundleText).sort().flatMap(allTexts)) {
   try {
-    const docs = (loadAll(bundleText[id]) as unknown[]).filter((d) => d && typeof d === 'object' && (d as { kind?: string }).kind);
-    if (docs.length === 0) unparsable.push(`${id}: contains no Kubernetes objects`);
+    const docs = (loadAll(text) as unknown[]).filter((d) => d && typeof d === 'object' && (d as { kind?: string }).kind);
+    if (docs.length === 0) unparsable.push(`${label}: contains no Kubernetes objects`);
   } catch (e) {
-    unparsable.push(`${id}: invalid YAML (${(e as Error).message.split('\n')[0]})`);
+    unparsable.push(`${label}: invalid YAML (${(e as Error).message.split('\n')[0]})`);
   }
 }
 const profiles: Record<string, SecurityProfile> = {};
+const olderProfiles: Record<string, SecurityProfile[]> = {};
 const fingerprints: Record<string, string> = {};
 for (const id of Object.keys(bundleText).sort()) {
-  profiles[id] = deriveProfile(bundleText[id], { ownsStorefrontNamespace: bundleTool[id] === 'oct-storefront' });
+  const derive = (text: string) => deriveProfile(text, { ownsStorefrontNamespace: bundleTool[id] === 'oct-storefront' });
+  profiles[id] = derive(bundleText[id]);
+  olderProfiles[id] = (olderTexts[id] || []).map((o) => derive(o.text));
   fingerprints[id] = `sha256:${sha(canonicalBundle(bundleText[id]))}`;
 }
+/** Finding keys of a bundle, including those of older tags of the same file. */
+const findingsOf = (id: string) => [...new Set([profiles[id], ...olderProfiles[id]].flatMap(findingKeys))].sort();
 
 function loadReviewed(): Reviewed {
   if (!existsSync(REVIEWED)) return { comment: '', tools: {} };
@@ -170,7 +189,7 @@ if (update) {
     comment:
       'Known security findings per bundle (scripts/security-check.ts). CI tolerates these and flags new ones. ' +
       'Remove entries as tools are fixed; an empty file is the goal.',
-    tools: Object.fromEntries(Object.entries(profiles).map(([tool, p]) => [tool, findingKeys(p)])),
+    tools: Object.fromEntries(Object.keys(profiles).map((id) => [id, findingsOf(id)])),
   };
   writeFileSync(BASELINE, `${JSON.stringify(out, null, 2)}\n`);
   console.log(`Wrote ${BASELINE}`);
@@ -184,7 +203,7 @@ let newCount = 0;
 let staleCount = 0;
 const report = Object.entries(profiles).map(([tool, p]) => {
   const known = new Set(baseline.tools[tool] || []);
-  const keys = findingKeys(p);
+  const keys = findingsOf(tool);
   const fresh = keys.filter((k) => !known.has(k));
   const fixed = [...known].filter((k) => !keys.includes(k));
   newCount += fresh.length;
@@ -212,20 +231,22 @@ for (const t of tools) {
   if (ids.length && !declared) undeclared.push(id);
   if (declared) {
     for (const b of ids) {
-      const profile = profiles[b];
       declaredWithBundle.add(b);
       if (!reviewed.tools[b]) {
         declarationDrift.push(`${b}: declaration never marked as reviewed against this bundle`);
       } else if (reviewed.tools[b] !== fingerprints[b]) {
         declarationDrift.push(`${b}: bundle changed since its declaration was last reviewed`);
       }
-      if (declared.level && levelRank(profile.level) > levelRank(declared.level)) {
-        declarationWarnings.push(`${b}: declares level ${declared.level}, but the bundle needs ${profile.level}`);
-      }
       const listed = new Set((declared.network?.routes || []).map((r) => r.name));
-      profile.routes
-        .filter((r) => !listed.has(r.name))
-        .forEach((r) => declarationWarnings.push(`${b}: Route ${r.name} is not listed in spec.security.network.routes (say why it is needed)`));
+      [profiles[b], ...olderProfiles[b]].forEach((profile, i) => {
+        const at = i ? (olderTexts[b] || [])[i - 1].label : b;
+        if (declared.level && levelRank(profile.level) > levelRank(declared.level)) {
+          declarationWarnings.push(`${at}: declares level ${declared.level}, but the bundle needs ${profile.level}`);
+        }
+        profile.routes
+          .filter((r) => !listed.has(r.name))
+          .forEach((r) => declarationWarnings.push(`${at}: Route ${r.name} is not listed in spec.security.network.routes (say why it is needed)`));
+      });
     }
   }
   for (const v of t.spec.versions || []) {
@@ -266,7 +287,7 @@ if (asJson) {
     declarationWarnings.forEach((w) => console.log(`  ! ${w}`));
   }
   if (remoteUnchecked.length) {
-    console.log('\nRemote deployURLs CI cannot check (inline the manifest or point it into this repository):');
+    console.log("\nRemote deployURLs CI cannot check (inline the manifest, or point it into this repository at the row's gitRef tag):");
     remoteUnchecked.forEach((w) => console.log(`  ? ${w}`));
   }
   if (declarationDrift.length) {
@@ -287,7 +308,7 @@ if (strictFailed && !asJson) {
   if (newCount) console.log('  x New findings. Fix them, or accept them deliberately: yarn security-check --update-baseline, and say why in the PR.');
   if (staleCount) console.log('  x Fixed findings are still in the baseline. Remove them: yarn security-check --update-baseline (check the diff only removes lines).');
   if (declarationWarnings.length) console.log('  x A declaration does not match its bundle (see "Declaration warnings"). Fix spec.security in catalog/community.yaml.');
-  if (remoteUnchecked.length) console.log('  x A catalog row installs from a deployURL outside this repository, which CI cannot check.');
+  if (remoteUnchecked.length) console.log("  x A catalog row installs from a deployURL CI cannot check (outside this repository, or not at the row's gitRef tag).");
   if (declarationDrift.length) {
     console.log(
       '  x A bundle changed since its declaration was reviewed (see "Declaration drift"). Read the bundle diff, make sure spec.security\n' +

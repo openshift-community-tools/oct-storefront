@@ -8,14 +8,22 @@
 #   4. The 4.21 row points at a -ocp4.21 tag and 4.22 at -ocp4.22
 #   5. Deploy YAML image tags match the newest catalog version for that tool
 #   6. Every deploy YAML has a matching BUNDLED_DEPLOY entry
+#   7. Storefront self rows: present for STOREFRONT_VERSION, and deployURL is
+#      deploy/upgrade.yaml at the row's own gitRef (never a branch such as main)
 #
-# Requires: python3, skopeo (optional — pass --skip-registry to skip remote checks)
+# Fails closed: a check that cannot run (bad YAML, missing Python module) stops the
+# script with a non-zero exit instead of reporting success. Catalog data reaches
+# Python only through files and arguments, never pasted into Python source.
+#
+# Requires: python3 with PyYAML, skopeo (optional — pass --skip-registry to skip remote checks)
 #
 # Usage:
 #   ./scripts/validate-catalog.sh              # full check
 #   ./scripts/validate-catalog.sh --skip-registry  # offline, structural only
+#   ./scripts/validate-catalog.sh --skip-self-row-ref-check
+#       # warn instead of fail when a storefront row's deployURL is not at its gitRef
 
-set -uo pipefail
+set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -25,12 +33,14 @@ ACTIONS_TS="$REPO_DIR/src/utils/catalog-actions.ts"
 
 OCP_MINORS=("4.21" "4.22")
 SKIP_REGISTRY=false
+SELF_ROW_REF_CHECK=true
 ERRORS=0
 WARNINGS=0
 
 for arg in "$@"; do
   case "$arg" in
     --skip-registry) SKIP_REGISTRY=true ;;
+    --skip-self-row-ref-check) SELF_ROW_REF_CHECK=false ;;
   esac
 done
 
@@ -39,8 +49,16 @@ yellow() { printf '\033[0;33mWARN:  %s\033[0m\n' "$1"; }
 green()  { printf '\033[0;32mOK:    %s\033[0m\n' "$1"; }
 info()   { printf '       %s\n' "$1"; }
 
-error() { red "$1"; ((ERRORS++)); }
-warn()  { yellow "$1"; ((WARNINGS++)); }
+error() { red "$1"; ERRORS=$((ERRORS + 1)); }
+warn()  { yellow "$1"; WARNINGS=$((WARNINGS + 1)); }
+
+# A command that fails outside an if or ||, including a python3 check inside $(...),
+# ends the script: a check that couldn't run must never look like a pass.
+trap 'red "a check failed to run (line $LINENO); the catalog was NOT validated"; exit 2' ERR
+
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+ROWS="$WORK/rows.json"
 
 # ── 1. Parse catalog ────────────────────────────────────────────────
 
@@ -52,11 +70,11 @@ if [[ ! -f "$CATALOG" ]]; then
   exit 1
 fi
 
-# Use python3 to parse multi-doc YAML and extract structured data
-CATALOG_DATA=$(python3 -c "
+# Use python3 to parse multi-doc YAML and extract structured data into $ROWS
+python3 - "$CATALOG" > "$ROWS" <<'PY'
 import yaml, json, sys
 tools = []
-with open('$CATALOG') as f:
+with open(sys.argv[1]) as f:
     for doc in yaml.safe_load_all(f):
         if not doc or 'metadata' not in doc:
             continue
@@ -72,15 +90,15 @@ with open('$CATALOG') as f:
                 'channel': v.get('channel', 'stable'),
             })
 json.dump(tools, sys.stdout)
-")
+PY
 
 # ── 2. Check OCP minor completeness ─────────────────────────────────
 
 echo "── OCP minor completeness ──"
 
-MINOR_ISSUES=$(python3 -c "
+MINOR_ISSUES=$(python3 - "$ROWS" <<'PY'
 import json, sys
-rows = json.loads('''$CATALOG_DATA''')
+rows = json.load(open(sys.argv[1]))
 
 groups = {}
 for r in rows:
@@ -102,11 +120,12 @@ for (tool, ver), entries in sorted(groups.items()):
         for m in e['openshift']:
             expected_suffix = f'-ocp{m}'
             if e['image'] and not e['image'].endswith(expected_suffix):
-                issues.append(f'{tool} v{ver} ocp={m} image={e[\"image\"]} should end with {expected_suffix}')
+                issues.append(f'{tool} v{ver} ocp={m} image={e["image"]} should end with {expected_suffix}')
 
 for i in issues:
     print(i)
-")
+PY
+)
 
 if [[ -n "$MINOR_ISSUES" ]]; then
   while IFS= read -r msg; do
@@ -122,22 +141,23 @@ echo ""
 echo "── Image references ──"
 
 # From catalog versions[]
-CATALOG_IMAGES=$(python3 -c "
-import json
-rows = json.loads('''$CATALOG_DATA''')
+CATALOG_IMAGES=$(python3 - "$ROWS" <<'PY' | sort -u
+import json, sys
+rows = json.load(open(sys.argv[1]))
 for r in rows:
     if r['image']:
         print(r['image'])
-" | sort -u)
+PY
+)
 
 # From deploy YAMLs
 DEPLOY_IMAGES=""
 if [[ -d "$DEPLOY_DIR" ]]; then
   DEPLOY_IMAGES=$(grep -rh '^[[:space:]]*image:' "$DEPLOY_DIR"/*.yaml 2>/dev/null \
-    | sed 's/.*image:[[:space:]]*//' | tr -d '"' | tr -d "'" | sort -u)
+    | sed 's/.*image:[[:space:]]*//' | tr -d '"' | tr -d "'" | sort -u || true)
 fi
 
-ALL_IMAGES=$(echo -e "$CATALOG_IMAGES\n$DEPLOY_IMAGES" | sort -u | grep -v '^$')
+ALL_IMAGES=$(printf '%s\n%s\n' "$CATALOG_IMAGES" "$DEPLOY_IMAGES" | sort -u | grep -v '^$' || true)
 IMAGE_COUNT=$(echo "$ALL_IMAGES" | wc -l)
 info "Found $IMAGE_COUNT unique image references"
 
@@ -157,10 +177,10 @@ else
     while IFS= read -r img; do
       [[ -z "$img" ]] && continue
       if skopeo inspect --raw "docker://$img" &>/dev/null; then
-        ((CHECKED++))
+        CHECKED=$((CHECKED + 1))
       else
         error "Tag does not exist or is not public: $img"
-        ((FAILED++))
+        FAILED=$((FAILED + 1))
       fi
     done <<< "$ALL_IMAGES"
 
@@ -183,23 +203,21 @@ if [[ -d "$DEPLOY_DIR" ]]; then
     tool_name=$(basename "$deploy_file" .yaml)
 
     # Get the newest catalog version's 4.22 image for this tool
-    CATALOG_IMAGE=$(python3 -c "
-import json
-rows = json.loads('''$CATALOG_DATA''')
-tool_rows = [r for r in rows if r['tool'] == '$tool_name' and '4.22' in r['openshift']]
+    CATALOG_IMAGE=$(python3 - "$ROWS" "$tool_name" <<'PY'
+import json, sys
+rows = json.load(open(sys.argv[1]))
+tool_rows = [r for r in rows if r['tool'] == sys.argv[2] and '4.22' in r['openshift']]
 if tool_rows:
-    from packaging.version import Version
-    try:
-        tool_rows.sort(key=lambda r: Version(r['version']), reverse=True)
-    except Exception:
-        tool_rows.sort(key=lambda r: r['version'], reverse=True)
+    key = lambda r: tuple(int(x) if x.isdigit() else 0 for x in str(r['version']).split('-')[0].split('.'))
+    tool_rows.sort(key=key, reverse=True)
     print(tool_rows[0]['image'])
-" 2>/dev/null || echo "")
+PY
+)
 
     # Get the plugin image from the deploy YAML (first image matching the tool name)
     DEPLOY_PLUGIN_IMAGE=$(grep -h '^[[:space:]]*image:' "$deploy_file" 2>/dev/null \
       | sed 's/.*image:[[:space:]]*//' | tr -d '"' | tr -d "'" \
-      | grep "$tool_name:" | head -1)
+      | grep "$tool_name:" | head -1 || true)
 
     if [[ -n "$CATALOG_IMAGE" && -n "$DEPLOY_PLUGIN_IMAGE" ]]; then
       if [[ "$CATALOG_IMAGE" == "$DEPLOY_PLUGIN_IMAGE" ]]; then
@@ -273,6 +291,7 @@ echo ""
 echo "── Storefront self-update row ──"
 
 SF_VERSION=$(sed -n "s/.*STOREFRONT_VERSION = '\([^']*\)'.*/\1/p" "$REPO_DIR/src/utils/catalog-types.ts")
+[[ -n "$SF_VERSION" ]] || { red "STOREFRONT_VERSION not found in src/utils/catalog-types.ts"; exit 2; }
 SF_ROWS=$(python3 - "$CATALOG" "$SF_VERSION" <<'PY'
 import sys, yaml
 cat, ver = sys.argv[1], sys.argv[2]
@@ -371,6 +390,29 @@ if [[ -n "$BAD_URLS" ]]; then
   error "oct-storefront rows whose deployURL is not deploy/upgrade.yaml: $BAD_URLS"
 else
   green "oct-storefront rows point deployURL at deploy/upgrade.yaml"
+fi
+# Each row must install the manifest of its own release: the URL ref is the row's
+# gitRef (a release tag), never a branch whose content changes after review.
+OFF_REF=$(python3 - "$CATALOG" <<'PY'
+import sys, yaml
+base = "https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/"
+for d in yaml.safe_load_all(open(sys.argv[1])):
+    if d and d.get("metadata", {}).get("name") == "oct-storefront":
+        for v in d["spec"].get("versions", []) or []:
+            ref = str(v.get("gitRef") or "")
+            if not ref or v.get("deployURL") != f"{base}{ref}/deploy/upgrade.yaml":
+                print(v.get("version"))
+PY
+)
+if [[ -z "$OFF_REF" ]]; then
+  green "oct-storefront rows point deployURL at their own gitRef"
+else
+  msg="oct-storefront rows whose deployURL is not .../oct-storefront/<gitRef>/deploy/upgrade.yaml: $(sort -uV <<<"$OFF_REF" | tr '\n' ' ')"
+  if $SELF_ROW_REF_CHECK; then
+    error "$msg"
+  else
+    warn "$msg (not failing: --skip-self-row-ref-check)"
+  fi
 fi
 
 # ── Summary ──────────────────────────────────────────────────────────

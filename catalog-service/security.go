@@ -27,23 +27,29 @@ func configMap(verb, name string) auth.Check {
 	return auth.Check{Verb: verb, Resource: "configmaps", Namespace: auth.Fixed(storefrontNS), Name: auth.Fixed(name)}
 }
 
-// newAuthorizer: reading the catalog or fetching a manifest needs what every
-// storefront user has (reading the cluster policy); sending download counts and
-// ratings to the public API needs the right to update the storefront's stats,
-// like recording them locally. AUTH_MODE=audit by default for this existing
-// backend; a cluster admin enables enforce with backends.oct-storefront.authMode.
-func newAuthorizer(kc *kubeclient.Client) (*auth.Authorizer, error) {
-	policy := auth.NewPolicySource(kc, 0, nil)
-	go policy.Run(context.Background())
+// apiRoutes is the API: each route's handler and the permissions it needs. Reading
+// the catalog or fetching a manifest needs what every storefront user has (reading
+// the cluster policy); sending download counts and ratings to the public API needs
+// the right to update the storefront's stats, like recording them locally.
+func apiRoutes() []auth.Route {
 	read := []auth.Check{configMap("get", policyCM)}
 	write := []auth.Check{configMap("update", cacheCM)}
-	return auth.New(auth.Options{Extension: extensionID, Mode: auth.ModeFromEnv(), Client: kc, Policy: policy}, []auth.Route{
-		{Pattern: "GET /healthz", Public: true},
-		{Pattern: "GET /api/v1/public-catalog", Checks: read},
-		{Pattern: "GET /api/v1/fetch-yaml", Checks: read},
-		{Pattern: "POST /api/v1/stats/download", Checks: write},
-		{Pattern: "POST /api/v1/stats/rating", Checks: write},
-	})
+	return []auth.Route{
+		{Pattern: "GET /healthz", Public: true, Handler: http.HandlerFunc(healthz)},
+		{Pattern: "GET /api/v1/public-catalog", Checks: read, Handler: http.HandlerFunc(handlePublicCatalog)},
+		{Pattern: "GET /api/v1/fetch-yaml", Checks: read, Handler: http.HandlerFunc(handleFetchYAML)},
+		{Pattern: "POST /api/v1/stats/download", Checks: write, Handler: handlePublicStat("download")},
+		{Pattern: "POST /api/v1/stats/rating", Checks: write, Handler: handlePublicStat("rating")},
+	}
+}
+
+// newAuthorizer checks routes (apiRoutes) with backend-security-kit. AUTH_MODE=audit
+// by default for this existing backend; a cluster admin enables enforce with
+// backends.oct-storefront.authMode.
+func newAuthorizer(kc *kubeclient.Client, routes []auth.Route) (*auth.Authorizer, error) {
+	policy := auth.NewPolicySource(kc, 0, nil)
+	go policy.Run(context.Background())
+	return auth.New(auth.Options{Extension: extensionID, Mode: auth.ModeFromEnv(), Client: kc, Policy: policy}, routes)
 }
 
 var telemetryCache struct {

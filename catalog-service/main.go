@@ -26,24 +26,17 @@ func main() {
 	httpAPI := flag.Bool("http-api", false, "Also serve the API on the HTTP port, unchecked (local development only)")
 	flag.Parse()
 
+	routes := apiRoutes()
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("ok"))
-	})
-	mux.HandleFunc("GET /api/v1/public-catalog", handlePublicCatalog)
-	mux.HandleFunc("GET /api/v1/fetch-yaml", handleFetchYAML)
-	mux.HandleFunc("POST /api/v1/stats/download", handlePublicStat("download"))
-	mux.HandleFunc("POST /api/v1/stats/rating", handlePublicStat("rating"))
+	for _, rt := range routes {
+		mux.Handle(rt.Pattern, rt.Handler)
+	}
 
 	// The HTTP port serves only /healthz (kubelet probes); the API is on the HTTPS
 	// port, reached through the console proxy with the user's token and checked
 	// per route (backend-security-kit).
 	health := http.NewServeMux()
-	health.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("ok"))
-	})
+	health.HandleFunc("GET /healthz", healthz)
 	httpHandler := http.Handler(health)
 	handler := noCORS(mux)
 	if *httpAPI {
@@ -54,11 +47,12 @@ func main() {
 		handler = health
 	} else {
 		policyClient = kc
-		authz, err := newAuthorizer(kc)
+		authz, err := newAuthorizer(kc, routes)
 		if err != nil {
 			log.Fatalf("permission table: %v", err)
 		}
-		handler = noCORS(authz.Middleware(mux))
+		// Handler, not Middleware: the table's patterns decide both the check and what runs.
+		handler = noCORS(authz.Handler())
 	}
 
 	go func() {
@@ -87,6 +81,11 @@ func main() {
 	select {}
 }
 
+func healthz(w http.ResponseWriter, _ *http.Request) {
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte("ok"))
+}
+
 func catalogURL() string {
 	for _, key := range []string{"COMMUNITY_TOOLS_CATALOG_URL", "CATALOG_URL"} {
 		if v := strings.TrimSpace(os.Getenv(key)); v != "" {
@@ -102,7 +101,7 @@ func handlePublicCatalog(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"ok": false, "reason": "COMMUNITY_TOOLS_CATALOG_URL is unset"})
 		return
 	}
-	body, err := fetchURL(r.Context(), url, 3*time.Second)
+	body, err := fetchAllowed(r.Context(), url, catalogRedirectHosts(url), 3*time.Second)
 	if err != nil {
 		writeJSON(w, map[string]any{"ok": false, "reason": err.Error()})
 		return
@@ -196,7 +195,7 @@ func handlePublicStat(kind string) http.HandlerFunc {
 			return
 		}
 		req.Header.Set("Content-Type", "application/json")
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := allowedClient(catalogRedirectHosts(base)).Do(req)
 		if err != nil {
 			writeJSON(w, map[string]any{"ok": false, "reason": err.Error()})
 			return
@@ -207,19 +206,29 @@ func handlePublicStat(kind string) http.HandlerFunc {
 	}
 }
 
-// fetchAllowed is fetchURL with every redirect held to the same rules.
-func fetchAllowed(ctx context.Context, target string, allowed map[string]bool, timeout time.Duration) ([]byte, error) {
-	client := &http.Client{CheckRedirect: func(req *http.Request, via []*http.Request) error {
+// allowedClient holds every redirect to checkFetchURL(allowed).
+func allowedClient(allowed map[string]bool) *http.Client {
+	return &http.Client{CheckRedirect: func(req *http.Request, via []*http.Request) error {
 		if len(via) >= 5 {
 			return fmt.Errorf("too many redirects")
 		}
 		return checkFetchURL(req.URL.String(), allowed)
 	}}
-	return fetchWith(ctx, client, target, timeout)
 }
 
-func fetchURL(ctx context.Context, url string, timeout time.Duration) ([]byte, error) {
-	return fetchWith(ctx, http.DefaultClient, url, timeout)
+// fetchAllowed fetches target with every redirect held to checkFetchURL(allowed).
+func fetchAllowed(ctx context.Context, target string, allowed map[string]bool, timeout time.Duration) ([]byte, error) {
+	return fetchWith(ctx, allowedClient(allowed), target, timeout)
+}
+
+// catalogRedirectHosts: the public catalog (and its stats API) may redirect only
+// to https on its own host. The catalog URL itself is admin configuration and is not checked.
+func catalogRedirectHosts(catalog string) map[string]bool {
+	allowed := map[string]bool{}
+	if u, err := url.Parse(catalog); err == nil && u.Hostname() != "" {
+		allowed[strings.ToLower(u.Hostname())] = true
+	}
+	return allowed
 }
 
 func fetchWith(ctx context.Context, client *http.Client, url string, timeout time.Duration) ([]byte, error) {
@@ -234,12 +243,17 @@ func fetchWith(ctx context.Context, client *http.Client, url string, timeout tim
 		return nil, err
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBody))
+	if resp.StatusCode >= 400 {
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	// Read one byte past the limit so an oversized response is an error, not a
+	// silently truncated manifest that would be applied in part.
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
 	if err != nil {
 		return nil, err
 	}
-	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+	if len(body) > maxBody {
+		return nil, fmt.Errorf("response is larger than %d MiB", maxBody>>20)
 	}
 	return body, nil
 }

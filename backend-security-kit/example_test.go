@@ -27,16 +27,21 @@ func Example() {
 	go policy.Run(ctx)
 
 	listHosts := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { /* ... */ })
+	bmcCredentials := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { /* ... */ })
 	serveImage := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { /* ... */ })
 
 	authz, err := auth.New(auth.Options{
 		Extension: "oct-example",
-		Mode:      auth.ModeFromEnv(), // AUTH_MODE: enforce | audit (default) | off
+		Mode:      auth.ModeFromEnv(), // AUTH_MODE for reads: enforce | audit (default) | off; writes are always checked
 		Client:    client,
 		Policy:    policy,
 	}, []auth.Route{
 		{Pattern: "GET /api/v1/hosts/{ns}", Handler: listHosts, Checks: []auth.Check{
 			{Verb: "list", Group: "metal3.io", Resource: "baremetalhosts", Namespace: auth.PathValue("ns")},
+		}},
+		// Hands out a secret: enforced in every mode, like a write.
+		{Pattern: "GET /api/v1/hosts/{ns}/{name}/bmc-credentials", Sensitive: true, Handler: bmcCredentials, Checks: []auth.Check{
+			{Verb: "get", Resource: "secrets", Namespace: auth.PathValue("ns")},
 		}},
 		// Fetched by Ironic, which has no user token. Keep public routes to a minimum.
 		{Pattern: "GET /api/v1/images/{file}", Public: true, Handler: serveImage},

@@ -1,0 +1,76 @@
+import { describe, expect, it } from 'vitest';
+import { CommunityToolSpec, compareSemver, compatibleSemvers, pickAvailableUpdate, pickToolVersion } from '../catalog-types';
+
+describe('compareSemver (finding F-17)', () => {
+  it('orders releases by major, minor and patch', () => {
+    expect(compareSemver('1.10.0', '1.9.9')).toBeGreaterThan(0);
+    expect(compareSemver('1.2.3', 'v1.2.3')).toBe(0);
+    expect(compareSemver('0.9.0', '1.0.0')).toBeLessThan(0);
+  });
+
+  it('puts a pre-release before its release', () => {
+    expect(compareSemver('1.2.0-rc.1', '1.2.0')).toBeLessThan(0);
+    expect(compareSemver('1.2.0', '1.2.0-rc.1')).toBeGreaterThan(0);
+    expect(compareSemver('1.2.0-rc.1', '1.1.9')).toBeGreaterThan(0);
+  });
+
+  it('follows the SemVer 2.0 pre-release precedence example', () => {
+    const ordered = [
+      '1.0.0-alpha',
+      '1.0.0-alpha.1',
+      '1.0.0-alpha.beta',
+      '1.0.0-beta',
+      '1.0.0-beta.2',
+      '1.0.0-beta.11',
+      '1.0.0-rc.1',
+      '1.0.0',
+    ];
+    for (let i = 0; i < ordered.length - 1; i += 1) {
+      expect(compareSemver(ordered[i], ordered[i + 1]), `${ordered[i]} < ${ordered[i + 1]}`).toBeLessThan(0);
+      expect(compareSemver(ordered[i + 1], ordered[i]), `${ordered[i + 1]} > ${ordered[i]}`).toBeGreaterThan(0);
+    }
+    expect([...ordered].reverse().sort(compareSemver)).toEqual(ordered);
+  });
+
+  it('ignores build metadata', () => {
+    expect(compareSemver('1.2.0+build.7', '1.2.0')).toBe(0);
+    expect(compareSemver('1.2.0-rc.1+abc', '1.2.0-rc.1+def')).toBe(0);
+    expect(compareSemver('1.2.0-rc.1+abc', '1.2.0')).toBeLessThan(0);
+  });
+
+  it('treats a string that is not a semver as 0.0.0', () => {
+    expect(compareSemver('', '0.0.0')).toBe(0);
+    expect(compareSemver('latest', '0.0.1')).toBeLessThan(0);
+  });
+});
+
+const spec = (versions: string[]): CommunityToolSpec =>
+  ({
+    displayName: 'X',
+    category: 'management',
+    consolePlugin: 'oct-x',
+    versions: versions.map((version) => ({
+      version,
+      channel: 'stable',
+      openshift: ['4.22'],
+      image: `quay.io/org/oct-x:${version}-ocp4.22`,
+    })),
+  }) as CommunityToolSpec;
+
+describe('version picking with pre-releases', () => {
+  const tool = spec(['1.1.0', '1.2.0-rc.1', '1.2.0', '1.2.0-beta.2']);
+
+  it('sorts the version picker newest first, releases above their pre-releases', () => {
+    expect(compatibleSemvers(tool, '4.22')).toEqual(['1.2.0', '1.2.0-rc.1', '1.2.0-beta.2', '1.1.0']);
+  });
+
+  it('defaults Add to the release, not a pre-release of it', () => {
+    expect(pickToolVersion(tool, '4.22').version?.version).toBe('1.2.0');
+  });
+
+  it('offers the release as an update to its pre-release, and nothing past it', () => {
+    expect(pickAvailableUpdate(tool, '1.2.0-rc.1', '4.22')?.version).toBe('1.2.0');
+    expect(pickAvailableUpdate(tool, '1.2.0', '4.22')).toBeUndefined();
+    expect(pickAvailableUpdate(tool, '1.1.0', '4.22')?.version).toBe('1.2.0');
+  });
+});

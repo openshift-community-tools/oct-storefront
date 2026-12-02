@@ -1,4 +1,4 @@
-import React, { FC, useState } from 'react';
+import React, { FC, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Button,
@@ -25,18 +25,34 @@ export const AddExternalModal: FC<{
   const [text, setText] = useState('');
   const [filename, setFilename] = useState('');
   const [error, setError] = useState<string | null>(null);
-  const [warnings, setWarnings] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
+  // Warnings never block the install; show them for the YAML as it is now, before Add.
+  const warnings = useMemo(() => (text.trim() ? parseSingleTool(text).warnings || [] : []), [text]);
+
+  // Start empty every time the modal opens or closes.
+  useEffect(() => {
+    setText('');
+    setFilename('');
+    setError(null);
+  }, [isOpen]);
 
   const handleFile = (_e: unknown, file: File) => {
     setFilename(file.name);
+    setError(null);
     file.text().then(setText).catch((e) => setError(String(e)));
   };
 
+  const clearFile = () => {
+    setFilename('');
+    setText('');
+    setError(null);
+  };
+
+  // onSubmit throws on failure: the modal stays open with the error. It resolves once the
+  // install has run or the review screen is open, and then the modal closes.
   const submit = async () => {
     setError(null);
     const parsed = parseSingleTool(text);
-    setWarnings(parsed.warnings || []);
     if (parsed.error || !parsed.tool) {
       setError(parsed.error || t('Could not parse CommunityTool YAML.'));
       return;
@@ -44,8 +60,6 @@ export const AddExternalModal: FC<{
     setBusy(true);
     try {
       await onSubmit(parsed.tool);
-      setText('');
-      setFilename('');
       onClose();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -62,11 +76,13 @@ export const AddExternalModal: FC<{
           <FormGroup label={t('CommunityTool YAML')} fieldId="ct-external-yaml">
             <FileUpload
               id="ct-external-file"
-              value={filename}
+              value={text}
               filename={filename}
               filenamePlaceholder={t('Upload a .yaml file')}
               onFileInputChange={handleFile}
+              onClearClick={clearFile}
               browseButtonText={t('Upload')}
+              isDisabled={busy}
             />
             <TextArea
               id="ct-external-yaml"

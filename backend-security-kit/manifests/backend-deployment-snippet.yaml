@@ -38,7 +38,7 @@ spec:
         - name: backend
           image: quay.io/example/oct-example-backend:1.0.0-ocp4.22
           env:
-            - name: AUTH_MODE # enforce for new backends; audit for an existing backend adopting the kit. Unset means audit.
+            - name: AUTH_MODE # Mode for reads (writes are always checked): enforce for new backends; audit for an existing backend adopting the kit. Unset means audit.
               value: enforce
           ports:
             - containerPort: 9443

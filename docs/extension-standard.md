@@ -142,17 +142,11 @@ Extensions that have sidecar Deployments must list them in their `AGENTS.md` und
 
 ## Cache behavior
 
-`ensureCacheSeeded()` (in `src/utils/catalog-actions.ts`) is **seed-once**: if the `community.yaml` key already exists in the `community-tools-cache` ConfigMap, it returns immediately without overwriting.
+`ensureCacheSeeded()` (in `src/utils/catalog-actions.ts`) seeds the `community-tools-cache` ConfigMap from the bundled `catalog/community.yaml` when it has no `community.yaml` key, and re-seeds it (keeping `installed.json`) when the running storefront is **newer** than the cache's `bundled-version`. A browser tab still running an older storefront never re-seeds.
 
-This means: deploying a new storefront image with updated `community.yaml` does **not** automatically update the catalog data on the cluster. The admin must:
+`refreshPublicCatalogIntoCache()` runs on page load at most once an hour (`SYNC_TTL_MS`; **Check for updates** skips the wait). It rewrites `community.yaml` from the bundled catalog merged with the public catalog, and updates the stats. A tab running an older storefront than the cluster's (the deployed `oct-storefront` image tag; when unknown, the storefront's `installed.json` version, else the cache's `bundled-version`) updates only the stats and sync status. A public version row replaces the bundled row with the same version and OpenShift minor; bundled rows the public catalog lacks stay (the public catalog never removes a bundled version). The storefront's own rows keep the bundled `deployURL` (`upgrade.yaml` at the release tag) for versions the bundle has, and public storefront rows whose `deployURL` isn't at their own `gitRef` (older seeds point at `main`) are dropped.
 
-```bash
-oc delete configmap community-tools-cache -n oct-storefront
-```
-
-The next page load calls `ensureCacheSeeded()`, finds no `community.yaml` key, and re-seeds from the new bundled YAML. Without this step, old catalog data (tile names, versions, descriptions) persists indefinitely.
-
-`refreshPublicCatalogIntoCache()` runs on page load with a 24-hour TTL. It merges stats from `api.octools.net` but does **not** overwrite the bundled `community.yaml` structure (it only updates tool metadata it receives from the public API).
+A `community.yaml` or `tools.yaml` that can't be parsed doesn't break the hub pages: they show the bundled catalog (or no external tools) with a warning until the key is rewritten.
 
 ## Storefront architecture
 

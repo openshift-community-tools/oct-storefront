@@ -53,6 +53,9 @@ export type AddExtensionModalState = {
   installedVersion?: string;
   needsWatchAllNamespaces?: boolean;
   enableWatchAllNamespaces?: boolean;
+  /** Choices this storefront can't install, with why (pickerBlockers): disabled in the picker. */
+  blockedVersions?: Record<string, string>;
+  blockedNotes?: string[];
 };
 
 const WatchAllNamespacesField: FC<{
@@ -167,6 +170,15 @@ export const AddExtensionModal: FC<{
   const versionChoices = state?.versionChoices || [];
   const showSemverPick = Boolean(state) && !state?.needsVersion && (isChange || versionChoices.length > 1);
   const showWatch = Boolean(state?.needsWatchAllNamespaces) && !isChange;
+  const blocked = state?.blockedVersions || {};
+  const versionOption = (v: string) => (
+    <FormSelectOption
+      key={v}
+      value={v}
+      label={blocked[v] ? t('{{version}} (not available)', { version: v }) : v}
+      isDisabled={Boolean(blocked[v])}
+    />
+  );
 
   return (
     <Modal
@@ -211,9 +223,7 @@ export const AddExtensionModal: FC<{
                 onChange={(_e, v) => onChange({ ...state, selectedVersion: v })}
                 aria-label={t('Select version')}
               >
-                {state.available.map((v) => (
-                  <FormSelectOption key={v} value={v} label={v} />
-                ))}
+                {state.available.map(versionOption)}
               </FormSelect>
             </FormGroup>
           ) : null}
@@ -225,9 +235,7 @@ export const AddExtensionModal: FC<{
                 onChange={(_e, v) => onChange({ ...state, selectedVersion: v })}
                 aria-label={t('Select version')}
               >
-                {versionChoices.map((v) => (
-                  <FormSelectOption key={v} value={v} label={v} />
-                ))}
+                {versionChoices.map(versionOption)}
               </FormSelect>
               {state.installedVersion ? (
                 <HelperText>
@@ -235,6 +243,15 @@ export const AddExtensionModal: FC<{
                 </HelperText>
               ) : null}
             </FormGroup>
+          ) : null}
+          {state?.blockedNotes?.length ? (
+            <HelperText>
+              {state.blockedNotes.map((note) => (
+                <HelperTextItem key={note} variant="warning">
+                  {note}
+                </HelperTextItem>
+              ))}
+            </HelperText>
           ) : null}
           {state?.needsStorageClass ? (
             // Cluster-portable: admin picks the class at Add. Never default a lab StorageClass name.
@@ -295,7 +312,11 @@ export const AddExtensionModal: FC<{
         <Button
           variant="primary"
           onClick={onConfirm}
-          isDisabled={Boolean(state?.needsVersion && !state.selectedVersion) || Boolean(showSemverPick && !state?.selectedVersion)}
+          isDisabled={
+            Boolean(state?.needsVersion && !state.selectedVersion) ||
+            Boolean(showSemverPick && !state?.selectedVersion) ||
+            Boolean(state?.selectedVersion && blocked[state.selectedVersion])
+          }
         >
           {isChange ? t('Apply') : t('Install')}
         </Button>

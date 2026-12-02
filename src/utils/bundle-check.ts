@@ -51,16 +51,23 @@ export function bundleHasCompanions(yaml: string, pluginName: string): boolean {
 
 /**
  * Why `version` cannot be installed from this bundle, or '' when it can.
- * A storefront older than a tool release only has the previous bundle;
- * installing the newer version from it would run the new plugin against old
- * companions and RBAC, and record the update as done. Older versions and
- * plugin-only tools are unaffected.
+ * A bundle with companions matches one tool release. Installing any other
+ * version from it only swaps the plugin image: a newer version would run the
+ * new plugin against old companions and RBAC, an older one the old plugin
+ * against new ones, and either is recorded as done. Plugin-only tools are
+ * unaffected, in both directions.
  */
 export function bundleBlocker(displayName: string, pluginName: string, bundled: string, version?: string): string {
   if (!version || !bundleHasCompanions(bundled, pluginName)) return '';
   const have = bundleVersion(bundled, pluginName);
-  if (!have || compareSemver(version, have) <= 0) return '';
-  return `${displayName} ${version} needs a newer Community Tools Storefront: this one only has the ${have} manifests. Update the storefront first.`;
+  const cmp = have ? compareSemver(version, have) : 0;
+  if (cmp > 0) {
+    return `${displayName} ${version} needs a newer Community Tools Storefront: this one only has the ${have} manifests. Update the storefront first.`;
+  }
+  if (cmp < 0) {
+    return `${displayName} ${version} can't be installed by this storefront: it only has the ${have} manifests, and installing another version would mix versions.`;
+  }
+  return '';
 }
 
 /**

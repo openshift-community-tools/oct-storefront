@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -76,5 +78,108 @@ func TestParseTelemetry(t *testing.T) {
 	}
 	if _, err := parseTelemetry("telemetry: [unclosed"); err == nil {
 		t.Error("invalid YAML must be an error (sends nothing)")
+	}
+}
+
+func publicCatalog(t *testing.T) map[string]any {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	handlePublicCatalog(rec, httptest.NewRequest(http.MethodGet, "/api/v1/public-catalog", nil))
+	var out map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("response is not JSON: %v", err)
+	}
+	return out
+}
+
+// The public-catalog fetch follows redirects only to https on the catalog host.
+func TestPublicCatalogRedirects(t *testing.T) {
+	internal := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"secret":true}`))
+	}))
+	defer internal.Close()
+	catalog := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/to-internal":
+			http.Redirect(w, r, internal.URL, http.StatusFound)
+		case "/to-other-host":
+			http.Redirect(w, r, "https://other.example.com/catalog", http.StatusFound)
+		default:
+			_, _ = w.Write([]byte(`{"tools":[]}`))
+		}
+	}))
+	defer catalog.Close()
+
+	t.Setenv("COMMUNITY_TOOLS_CATALOG_URL", catalog.URL+"/catalog")
+	if out := publicCatalog(t); out["ok"] != true {
+		t.Fatalf("plain catalog fetch should work: %v", out)
+	}
+	for path, want := range map[string]string{"/to-internal": "only https", "/to-other-host": "not allowed"} {
+		t.Setenv("COMMUNITY_TOOLS_CATALOG_URL", catalog.URL+path)
+		out := publicCatalog(t)
+		if reason, _ := out["reason"].(string); out["ok"] != false || !strings.Contains(reason, want) {
+			t.Errorf("%s: redirect should be refused with %q, got %v", path, want, out)
+		}
+	}
+}
+
+// A response over the limit is an error, never a truncated body.
+func TestFetchRejectsOversizedResponse(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := maxBody
+		if r.URL.Path == "/big" {
+			n++
+		}
+		_, _ = w.Write(bytes.Repeat([]byte("a"), n))
+	}))
+	defer srv.Close()
+	body, err := fetchWith(context.Background(), srv.Client(), srv.URL+"/exact", 5*time.Second)
+	if err != nil || len(body) != maxBody {
+		t.Fatalf("a response of exactly the limit should be returned whole: len %d, %v", len(body), err)
+	}
+	body, err = fetchWith(context.Background(), srv.Client(), srv.URL+"/big", 5*time.Second)
+	if err == nil || !strings.Contains(err.Error(), "larger than") || body != nil {
+		t.Fatalf("an oversized response should be an error, got len %d, %v", len(body), err)
+	}
+}
+
+// Stats posts follow redirects only to https on the catalog host, like the catalog fetch.
+func TestPublicStatRedirects(t *testing.T) {
+	hit := make(chan struct{}, 1)
+	internal := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hit <- struct{}{}
+	}))
+	defer internal.Close()
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/redirect/") {
+			http.Redirect(w, r, internal.URL, http.StatusTemporaryRedirect)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer api.Close()
+
+	post := func() map[string]any {
+		rec := httptest.NewRecorder()
+		handlePublicStat("download")(rec, httptest.NewRequest(http.MethodPost, "/api/v1/stats/download", strings.NewReader(`{"id":"x"}`)))
+		var out map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("response is not JSON: %v", err)
+		}
+		return out
+	}
+	t.Setenv("COMMUNITY_TOOLS_CATALOG_URL", api.URL)
+	if out := post(); out["ok"] != true {
+		t.Fatalf("a plain stats post should work: %v", out)
+	}
+	t.Setenv("COMMUNITY_TOOLS_CATALOG_URL", api.URL+"/redirect")
+	out := post()
+	if reason, _ := out["reason"].(string); out["ok"] != false || !strings.Contains(reason, "only https") {
+		t.Errorf("redirect to %s should be refused, got %v", internal.URL, out)
+	}
+	select {
+	case <-hit:
+		t.Error("the redirect target was contacted")
+	default:
 	}
 }

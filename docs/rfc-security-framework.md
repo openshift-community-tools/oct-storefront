@@ -97,7 +97,7 @@ How the policy is read and protected:
 
 ## 4. `backend-security-kit` (shared Go library for extension backends)
 
-The console sends extension API calls straight to each extension's backend; the storefront isn't involved. So the permission check must run inside each backend. This stdlib-only library (living in `oct-storefront/backend-security-kit/`) gives every backend the same check.
+The console sends extension API calls straight to each extension's backend; the storefront isn't involved. So the permission check must run inside each backend. This library (stdlib plus `gopkg.in/yaml.v3`) (living in `oct-storefront/backend-security-kit/`) gives every backend the same check.
 
 | Package | What it does |
 |---|---|

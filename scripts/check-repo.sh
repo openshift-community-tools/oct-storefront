@@ -58,5 +58,20 @@ hit=$(sec '^[[:space:]]*-[[:space:]]*'"$Q"'\*'"$Q"'[[:space:]]*$|(verbs|resource
 hit=$(sec '[Kk]ind'"$Q"'?:[[:space:]]*'"$Q"'SecurityContextConstraints'"$Q" 'src/*' '*.go')
 [ -n "$hit" ] && security_warn "code creates an SCC at runtime (declare it in spec.security.privileged.runtimeCreates, with cleanup):" "$hit"
 
+# Committed binaries: executables (ELF, Mach-O, PE) or anything over 5 MB. Nobody can
+# review them, and they bloat every clone.
+hit=""
+while IFS= read -r -d '' f; do
+  { [ -f "$f" ] && [ ! -L "$f" ]; } || continue
+  size=$(wc -c <"$f")
+  magic=$(head -c 4 "$f" | od -An -tx1 | tr -d ' \n')
+  case "$magic" in
+    7f454c46 | cafebabe | feedface | feedfacf | cefaedfe | cffaedfe | 4d5a*) hit+="$f (executable)"$'\n' ;;
+    *) [ "$size" -gt $((5 * 1024 * 1024)) ] && hit+="$f ($((size / 1024 / 1024)) MB)"$'\n' ;;
+  esac
+done < <(git ls-files -z)
+hit=${hit%$'\n'}
+[ -n "$hit" ] && security_warn "committed binaries (build them in CI or the Containerfile, and add them to .gitignore):" "$hit"
+
 [ "$fail" -eq 0 ] && echo "check-repo: ok"
 exit "$fail"

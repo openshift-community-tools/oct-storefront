@@ -205,7 +205,8 @@ func (c *Client) SelfSubjectAccessReview(ctx context.Context, userToken string, 
 }
 
 // TokenReview resolves userToken to a username using the ServiceAccount token.
-// Optional: the ServiceAccount needs the system:auth-delegator ClusterRole.
+// Optional: the ServiceAccount needs a ClusterRole rule allowing create on tokenreviews
+// (group authentication.k8s.io).
 func (c *Client) TokenReview(ctx context.Context, userToken string) (username string, authenticated bool, err error) {
 	req := map[string]any{
 		"apiVersion": "authentication.k8s.io/v1",

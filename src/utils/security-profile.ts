@@ -48,6 +48,8 @@ export interface RbacRule {
 export interface ScopedRule extends RbacRule {
   /** Role or ClusterRole that defines the rule. */
   role: string;
+  /** Kind of `role`, when known. */
+  roleKind?: 'ClusterRole' | 'Role';
   /** `cluster` when granted cluster-wide (ClusterRoleBinding), else the namespace. */
   scope: string;
 }
@@ -117,6 +119,19 @@ const BUILTIN_ROLE_LEVEL: Record<string, SecurityLevel> = {
   'system:auth-delegator': 'cluster-read',
 };
 const SCC_ROLE_PREFIX = 'system:openshift:scc:';
+/** Groups that contain everyone (or every ServiceAccount): a binding to them grants it to all of them. */
+const BROAD_GROUPS = new Set(['system:authenticated', 'system:unauthenticated', 'system:serviceaccounts']);
+/** kube-system Role that only reads the extension-apiserver-authentication ConfigMap (delegated auth). */
+const AUTH_READER_ROLE = 'extension-apiserver-authentication-reader';
+
+/**
+ * ClusterRole names the platform owns: the built-in roles, every system:* role (SCC roles
+ * included). A bundle can't redefine one: the cluster keeps or restores the real rules
+ * (aggregation, reconciliation), so a binding to it gets the real role.
+ */
+function reservedClusterRole(name: string): boolean {
+  return name in BUILTIN_ROLE_LEVEL || name.startsWith('system:');
+}
 const WRITE_VERBS = ['create', 'update', 'patch', 'delete', 'deletecollection'];
 const AGGREGATE_LABEL_PREFIX = 'rbac.authorization.k8s.io/aggregate-to-';
 
@@ -200,8 +215,11 @@ function ruleFindings(rule: ScopedRule, asCluster = false): ProfileFinding[] {
   }
   if (!cluster) return out;
 
-  if (has(rule.resources, 'secrets') && rule.verbs.some((v) => READ_VERBS.has(v) || v === '*') && !rule.resourceNames?.length) {
-    out.push({ id: 'rbac-cluster-secrets-read', severity: 'high', object: obj, level: 'privileged', message: 'Can read Secrets in every namespace.' });
+  // Cluster-wide, naming the Secrets limits the read; in a platform namespace even one named
+  // Secret (a keyring, a CA key) is privileged.
+  if (has(rule.resources, 'secrets') && rule.verbs.some((v) => READ_VERBS.has(v) || v === '*') && (!rule.resourceNames?.length || rule.scope !== 'cluster')) {
+    const names = rule.resourceNames?.length ? ` ${rule.resourceNames.join(', ')}` : '';
+    out.push({ id: 'rbac-cluster-secrets-read', severity: 'high', object: obj, level: 'privileged', message: `Can read Secrets${names} in every namespace.` });
   }
   if (['pods/exec', 'pods/attach', 'pods/portforward'].some((t) => resMatch(rule.resources, t)) && verbMatch(rule.verbs, ['create', 'get'])) {
     out.push({ id: 'rbac-cluster-pods-exec', severity: 'high', object: obj, level: 'privileged', message: 'Can exec into, attach to or port-forward pods in every namespace.' });
@@ -351,6 +369,12 @@ export type DeriveOptions = {
    * are not "another tool writing into the storefront's namespace".
    */
   ownsStorefrontNamespace?: boolean;
+  /**
+   * Namespaces the bundle has a Namespace document for that already exist on the
+   * cluster and aren't this tool's (the install preflight decides). The bundle doesn't
+   * create them, so they don't count as its own. CI leaves this out.
+   */
+  foreignNamespaces?: string[];
 };
 
 export function deriveProfile(yaml: string, opts: DeriveOptions = {}): SecurityProfile {
@@ -378,17 +402,32 @@ export function deriveProfile(yaml: string, opts: DeriveOptions = {}): SecurityP
 
   const roles = new Map<string, RbacRule[]>(); // "ClusterRole/x" or "Role/ns/x"
   // A Namespace document makes a namespace the bundle's own, except the storefront's
-  // and the platform's: those already exist, and "creating" them must not exempt
-  // the bundle from the placement and RBAC checks below.
+  // and the platform's, and existing ones that aren't this tool's: "creating" those
+  // must not exempt the bundle from the placement and RBAC checks below.
+  const foreign = new Set(opts.foreignNamespaces || []);
   const ownNamespaces = new Set(
     docs
       .filter((d) => d.kind === 'Namespace' && d.metadata?.name && !isProtectedNamespace(String(d.metadata.name)))
-      .map((d) => String(d.metadata.name)),
+      .map((d) => String(d.metadata.name))
+      .filter((ns) => !foreign.has(ns)),
   );
   if (opts.ownsStorefrontNamespace) ownNamespaces.add('oct-storefront');
   const isProtected = (ns: string) => isProtectedNamespace(ns) && !ownNamespaces.has(ns);
+  const bindsOnlyOwnServiceAccounts = (binding: Obj) =>
+    asArray<Obj>(binding.subjects).every(
+      (s) => s?.kind === 'ServiceAccount' && ownNamespaces.has(String(s.namespace || binding.metadata?.namespace || '')),
+    );
   for (const doc of docs) {
     profile.kinds[doc.kind] = (profile.kinds[doc.kind] || 0) + 1;
+    if ((doc.kind === 'ClusterRole' && reservedClusterRole(String(doc.metadata?.name || ''))) || (doc.kind === 'Role' && String(doc.metadata?.name || '').startsWith('system:'))) {
+      findings.push({
+        id: 'rbac-redefines-builtin-role',
+        severity: 'high',
+        object: objName(doc),
+        level: 'privileged',
+        message: `Defines ${doc.kind} ${doc.metadata?.name}, a name the platform owns: its real rules apply on the cluster, not the bundle's.`,
+      });
+    }
     if (doc.kind === 'ClusterRole') {
       roles.set(`ClusterRole/${doc.metadata?.name}`, asArray<Obj>(doc.rules).map(normalizeRule));
       if (doc.aggregationRule) {
@@ -405,12 +444,18 @@ export function deriveProfile(yaml: string, opts: DeriveOptions = {}): SecurityP
         .map((k) => k.slice(AGGREGATE_LABEL_PREFIX.length));
       if (into.length) {
         const rules = asArray<Obj>(doc.rules).map(normalizeRule);
+        // Judged by content too: everyone with view, edit, admin or cluster-reader gets
+        // these rules, so Secret reads or exec there are as dangerous as cluster-wide.
+        const content = rules.flatMap((r) => ruleFindings({ ...r, role: String(doc.metadata?.name), scope: 'cluster' }));
+        const level = content.reduce<SecurityLevel>((l, f) => (f.level ? maxLevel(l, f.level) : l), rules.every(isReadOnly) ? 'cluster-read' : 'privileged');
         findings.push({
           id: 'rbac-aggregates-into-builtin',
           severity: 'high',
           object: objName(doc),
-          level: rules.every(isReadOnly) ? 'cluster-read' : 'privileged',
-          message: `ClusterRole adds its rules to the built-in ${into.join(', ')} role(s), so everyone who has them gets these permissions.`,
+          level,
+          message:
+            `ClusterRole adds its rules to the built-in ${into.join(', ')} role(s), so everyone who has them gets these permissions.` +
+            (content.length ? ` They include: ${Array.from(new Set(content.map((f) => f.message.replace(/ in every namespace/, '')))).join(' ')}` : ''),
         });
       }
     }
@@ -422,13 +467,15 @@ export function deriveProfile(yaml: string, opts: DeriveOptions = {}): SecurityP
   const bindRole = (roleRef: Obj, scope: string, bindingObj: string) => {
     const refName: string = roleRef?.name || '';
     if (roleRef?.kind === 'ClusterRole') {
-      const rules = roles.get(`ClusterRole/${refName}`);
+      // Platform-owned names first: a bundle's own definition of one doesn't count.
+      const rules = reservedClusterRole(refName) ? undefined : roles.get(`ClusterRole/${refName}`);
       if (rules) {
         boundClusterRoles.add(refName);
         const target = scope === 'cluster' ? profile.clusterRules : profile.namespacedRules;
-        rules.forEach((r) => target.push({ ...r, role: refName, scope }));
+        rules.forEach((r) => target.push({ ...r, role: refName, roleKind: 'ClusterRole', scope }));
         return;
       }
+      if (reservedClusterRole(refName)) boundClusterRoles.add(refName);
       if (refName.startsWith(SCC_ROLE_PREFIX)) {
         const scc = refName.slice(SCC_ROLE_PREFIX.length);
         profile.scc.push(scc);
@@ -458,17 +505,69 @@ export function deriveProfile(yaml: string, opts: DeriveOptions = {}): SecurityP
         });
         return;
       }
-      findings.push({ id: 'rbac-binds-external-role', severity: 'warn', object: bindingObj, level: scope === 'cluster' ? 'cluster-write' : 'namespaced', message: `Binds ClusterRole ${refName}, which is not in the bundle.` });
+      externalRole(`ClusterRole ${refName}`, scope, bindingObj);
     } else if (roleRef?.kind === 'Role') {
-      const rules = roles.get(`Role/${scope}/${refName}`) || [];
-      rules.forEach((r) => profile.namespacedRules.push({ ...r, role: refName, scope }));
+      const rules = roles.get(`Role/${scope}/${refName}`);
+      boundRoles.add(`Role/${scope}/${refName}`);
+      if (rules) rules.forEach((r) => profile.namespacedRules.push({ ...r, role: refName, roleKind: 'Role', scope }));
+      else if (isProtected(scope)) externalRole(`Role ${refName}`, scope, bindingObj, scope === 'kube-system' && refName === AUTH_READER_ROLE);
     }
   };
+  // A role the bundle doesn't define has rules nobody can judge here; in a platform
+  // namespace that is as risky as anything placed there.
+  // The kube-system authentication reader (one ConfigMap, for delegated auth) is known: cluster-read.
+  const externalRole = (role: string, scope: string, bindingObj: string, authReader = false) => {
+    const level: SecurityLevel = authReader ? 'cluster-read' : scope === 'cluster' ? 'cluster-write' : isProtected(scope) ? 'privileged' : 'namespaced';
+    findings.push({
+      id: 'rbac-binds-external-role',
+      severity: level === 'privileged' ? 'high' : 'warn',
+      object: bindingObj,
+      level,
+      message: `Binds ${role}, which is not in the bundle${isProtected(scope) ? ` (in platform namespace ${scope})` : ''}.`,
+    });
+  };
+  const boundRoles = new Set<string>();
 
   for (const doc of docs) {
     if (doc.kind === 'ClusterRoleBinding') bindRole(doc.roleRef, 'cluster', objName(doc));
     if (doc.kind === 'RoleBinding') bindRole(doc.roleRef, doc.metadata?.namespace || '', objName(doc));
   }
+  // Whether a binding grants more than reads: by the bundle's rules, the built-in role's
+  // level, or (a role nobody can judge here) yes.
+  const grantsWrite = (roleRef: Obj, ns: string): boolean => {
+    const name = String(roleRef?.name || '');
+    if (roleRef?.kind === 'Role') {
+      if (ns === 'kube-system' && name === AUTH_READER_ROLE) return false;
+      const rules = roles.get(`Role/${ns}/${name}`);
+      return !rules || !rules.every(isReadOnly);
+    }
+    if (name in BUILTIN_ROLE_LEVEL) return BUILTIN_ROLE_LEVEL[name] === 'privileged';
+    const rules = reservedClusterRole(name) ? undefined : roles.get(`ClusterRole/${name}`);
+    return !rules || !rules.every(isReadOnly);
+  };
+  for (const doc of docs) {
+    if (doc.kind !== 'ClusterRoleBinding' && doc.kind !== 'RoleBinding') continue;
+    const groups = asArray<Obj>(doc.subjects)
+      .filter((s) => s?.kind === 'Group' && BROAD_GROUPS.has(String(s.name)))
+      .map((s) => String(s.name));
+    if (!groups.length) continue;
+    const ns = doc.kind === 'RoleBinding' ? String(doc.metadata?.namespace || '') : '';
+    const write = grantsWrite(doc.roleRef, ns);
+    findings.push({
+      id: 'rbac-binds-broad-group',
+      severity: 'high',
+      object: objName(doc),
+      level: write ? 'privileged' : 'cluster-read',
+      message: `Grants ${doc.roleRef?.kind} ${doc.roleRef?.name}${ns ? ` in ${ns}` : ' cluster-wide'} to ${groups.join(', ')} (everyone in ${groups.length > 1 ? 'those groups' : 'that group'})${write ? ', including writes' : ''}.`,
+    });
+  }
+  // Roles in a platform namespace that the bundle doesn't bind may be bound at runtime:
+  // judge their rules there (conservative, like unbound ClusterRoles below).
+  roles.forEach((rules, key) => {
+    if (!key.startsWith('Role/') || boundRoles.has(key)) return;
+    const [, ns, name] = key.split('/');
+    if (isProtected(ns)) rules.forEach((r) => profile.namespacedRules.push({ ...r, role: name, roleKind: 'Role', scope: ns }));
+  });
   // ClusterRoles defined but not bound in the bundle may be bound at runtime: treat as cluster-wide (conservative).
   roles.forEach((rules, key) => {
     if (!key.startsWith('ClusterRole/')) return;
@@ -483,6 +582,18 @@ export function deriveProfile(yaml: string, opts: DeriveOptions = {}): SecurityP
     const foreignNs = rule.scope !== 'cluster' && !protectedNs && !ownNamespaces.has(rule.scope);
     // RBAC inside a platform namespace is judged like cluster-wide RBAC.
     const found = ruleFindings(rule, protectedNs);
+    // Any write in a platform namespace reaches cluster-critical objects (a ConfigMap
+    // holding a client CA, a token Secret for a privileged ServiceAccount): privileged.
+    // Only read-only Roles there rate by their rules alone.
+    if (protectedNs && !isReadOnly(rule)) {
+      found.push({
+        id: 'rbac-platform-namespace-write',
+        severity: 'high',
+        object: `${rule.roleKind || 'Role'}/${rule.scope}/${rule.role}`,
+        level: 'privileged',
+        message: `Can ${rule.verbs.join(', ')} ${rule.resources.join(', ') || rule.nonResourceURLs?.join(', ') || 'resources'} in every namespace.`,
+      });
+    }
     if (protectedNs) found.forEach((f) => (f.message = `${f.message.replace(/ in every namespace/, '')} (in platform namespace ${rule.scope})`));
     findings.push(...found);
     if (rule.scope === 'cluster' || protectedNs) raise(isReadOnly(rule) ? 'cluster-read' : 'cluster-write');
@@ -592,6 +703,11 @@ export function deriveProfile(yaml: string, opts: DeriveOptions = {}): SecurityP
         message: 'Puts an object in oct-storefront, where the storefront keeps its policy, admission settings and caches.',
       });
     } else if (isProtectedNamespace(ns)) {
+      // Roles there are judged by their rules (writes there are privileged), and
+      // RoleBindings by their role, when they bind only ServiceAccounts of the bundle's
+      // own namespaces. A binding there for anyone else (system:authenticated, users,
+      // groups, other namespaces' ServiceAccounts) stays privileged.
+      if (doc.kind === 'Role' || (doc.kind === 'RoleBinding' && bindsOnlyOwnServiceAccounts(doc))) continue;
       findings.push({
         id: 'object-in-platform-namespace',
         severity: 'high',

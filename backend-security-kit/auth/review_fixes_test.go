@@ -49,12 +49,15 @@ func TestHandlerModeRoutesThroughTheTable(t *testing.T) {
 			t.Errorf("%s token=%q: got %d want %d", c.path, c.token, w.Code, c.want)
 		}
 	}
-	// Audit mode: an unmapped route still has no handler to reach.
+	// Audit mode: an unmapped route still has no handler to reach, and needs a token.
 	a2, _ := auth.New(auth.Options{Extension: "oct-test", Mode: auth.Audit, Client: client}, []auth.Route{
 		{Pattern: "GET /api/v1/nodes", Checks: []auth.Check{{Verb: "list", Resource: "nodes"}}, Handler: ok},
 	})
-	if w := do(a2.Handler(), "GET", "/api/v1/other", ""); w.Code != 404 {
+	if w := do(a2.Handler(), "GET", "/api/v1/other", "admin"); w.Code != 404 {
 		t.Fatalf("audit unmapped: got %d want 404", w.Code)
+	}
+	if w := do(a2.Handler(), "GET", "/api/v1/other", ""); w.Code != 401 {
+		t.Fatalf("audit unmapped without a token: got %d want 401", w.Code)
 	}
 	if _, err := auth.New(auth.Options{Extension: "oct-test", Client: client}, []auth.Route{
 		{Pattern: "GET /a", Checks: []auth.Check{{Verb: "get", Resource: "nodes"}}, Handler: ok},
@@ -107,9 +110,11 @@ func TestCacheKeysDoNotCollide(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := a.Middleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(200) }))
-	first := do(h, "GET", "/h?ns=team-a&name=%7Cz", "dev").Code
+	// Valid names (others are refused before any review) that a key joining the
+	// attributes without separators would mix up.
+	first := do(h, "GET", "/h?ns=team-a&name=bz", "dev").Code
 	reviews := api.Reviews.Load()
-	second := do(h, "GET", "/h?ns=team-a%7C&name=z", "dev").Code
+	second := do(h, "GET", "/h?ns=team-ab&name=z", "dev").Code
 	if api.Reviews.Load() == reviews {
 		t.Fatalf("second request reused the first answer (codes %d, %d)", first, second)
 	}

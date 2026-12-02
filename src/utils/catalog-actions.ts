@@ -36,12 +36,17 @@ import {
   ExtensionStats,
   InstalledMap,
   InstalledRecord,
+  PLUGIN_ID,
   PublicCatalogExtension,
   StatsMap,
   STOREFRONT_NS,
   STOREFRONT_VERSION,
   SyncStatus,
   ToolVersion,
+  compareSemver,
+  compatibleSemvers,
+  findToolVersion,
+  findVersionForSemver,
   imageForRow,
   openshiftList,
 } from './catalog-types';
@@ -51,7 +56,18 @@ import {
   toCommunityYaml,
   toolFromPublic,
 } from './parse-tools';
-import { applyYaml, applyVersionImage, generatePluginManifests, missingNamespaces, splitYamlDocs } from './apply-yaml';
+import {
+  applyYaml,
+  applyVersionImage,
+  EXTENSION_LABEL,
+  extensionLabelValue,
+  generatePluginManifests,
+  missingNamespaces,
+  RETRY_BACKOFF_MS,
+  sleep,
+  splitYamlDocs,
+  updatesExisting,
+} from './apply-yaml';
 import {
   DEFAULT_POLICY,
   Decision,
@@ -62,7 +78,7 @@ import {
   POLICY_KEY,
   telemetryAllows,
 } from './policy';
-import { deriveProfile, parseBundle, rbacDiff, SecurityProfile } from './security-profile';
+import { deriveProfile, rbacDiff, SecurityProfile } from './security-profile';
 import type { SecuritySpec } from './security-spec';
 import { fetchDeployYaml, fetchPublicCatalog, postPublicDownload, postPublicRating } from './public-catalog';
 import {
@@ -113,18 +129,59 @@ export function bundledCommunityTools(): CommunityTool[] {
   return parseToolList(bundledCommunityYaml, 'community');
 }
 
-export function toolsFromCache(cm?: ConfigMapKind): CommunityTool[] {
+function firstLine(err: unknown): string {
+  return (err instanceof Error ? err.message : String(err)).split('\n')[0];
+}
+
+/**
+ * The community catalog from the cache ConfigMap. A corrupt community.yaml falls
+ * back to the bundled catalog and adds a warning instead of throwing: this runs
+ * while rendering, so an exception would take the hub pages down.
+ */
+export function toolsFromCache(cm?: ConfigMapKind, warnings?: string[]): CommunityTool[] {
   const yaml = cm?.data?.['community.yaml'];
   if (!yaml) return bundledCommunityTools();
-  const parsed = parseToolList(yaml, 'community');
+  let parsed: CommunityTool[] = [];
+  try {
+    parsed = parseToolList(yaml, 'community');
+  } catch (e) {
+    warnings?.push(
+      `The cached catalog (ConfigMap ${CACHE_CONFIGMAP}, key community.yaml) can't be read, so the bundled catalog is shown: ${firstLine(e)}`,
+    );
+  }
   return parsed.length ? parsed : bundledCommunityTools();
 }
 
-export function externalToolsFromCache(cm?: ConfigMapKind): CommunityTool[] {
+/**
+ * The community catalog the hub shows (toolsFromCache). With publicCatalog: off it leaves
+ * out tools that came only from the public catalog, even if an earlier sync left them in
+ * the cache.
+ */
+export function visibleCommunityTools(cm: ConfigMapKind | undefined, publicCatalog: Policy['publicCatalog'] | undefined, warnings?: string[]): CommunityTool[] {
+  const tools = toolsFromCache(cm, warnings);
+  if (publicCatalog !== 'off') return tools;
+  const bundledIds = new Set(bundledCommunityTools().map((t) => t.metadata.name));
+  return tools.filter((t) => bundledIds.has(t.metadata.name));
+}
+
+/** Externally added tools; throws on a corrupt tools.yaml (the write paths must not overwrite it). */
+function parseExternalTools(cm?: ConfigMapKind | null): CommunityTool[] {
   return parseToolList(cm?.data?.['tools.yaml'] || '', 'external').map((t) => ({
     ...t,
     spec: { ...t.spec, source: 'external' as const },
   }));
+}
+
+/** Externally added tools for display: a corrupt tools.yaml shows none, with a warning. */
+export function externalToolsFromCache(cm?: ConfigMapKind, warnings?: string[]): CommunityTool[] {
+  try {
+    return parseExternalTools(cm);
+  } catch (e) {
+    warnings?.push(
+      `The external tools list (ConfigMap ${EXTERNAL_CONFIGMAP}, key tools.yaml) can't be read, so external tools are hidden: ${firstLine(e)}`,
+    );
+    return [];
+  }
 }
 
 export function statsFromCache(cm?: ConfigMapKind): StatsMap {
@@ -153,11 +210,13 @@ async function recordInstalled(id: string, rec: InstalledRecord): Promise<void> 
   await writeConfigMap(CACHE_CONFIGMAP, { 'installed.json': JSON.stringify(map) });
 }
 
+/** A storefront ConfigMap, or null when it doesn't exist. Other errors (403, ...) throw. */
 async function getConfigMap(name: string): Promise<ConfigMapKind | null> {
   try {
     return (await k8sGet({ model: ConfigMapModel, name, ns: STOREFRONT_NS })) as ConfigMapKind;
-  } catch {
-    return null;
+  } catch (e) {
+    if (httpCode(e) === 404) return null;
+    throw e;
   }
 }
 
@@ -266,7 +325,9 @@ export async function ensureCacheSeeded(): Promise<void> {
   const existing = await getConfigMap(CACHE_CONFIGMAP);
   const cachedVersion = existing?.data?.['bundled-version'];
   const needsSeed = !existing?.data?.['community.yaml'];
-  const needsReseed = !needsSeed && cachedVersion !== STOREFRONT_VERSION;
+  // Only an upgrade re-seeds. A tab still running an older storefront must not
+  // put its older catalog back (the two would re-seed back and forth).
+  const needsReseed = !needsSeed && compareSemver(STOREFRONT_VERSION, cachedVersion || '') > 0;
 
   if (!needsSeed && !needsReseed) return;
 
@@ -338,17 +399,8 @@ export async function refreshPublicCatalogIntoCache(force = false): Promise<Sync
     return status;
   }
 
-  const byId = new Map(bundledCommunityTools().map((t) => [t.metadata.name, t]));
-  for (const raw of result.catalog.extensions || []) {
-    const ext = policy.publicCatalog === 'metadata-only' ? withoutRemoteManifests(raw) : raw;
-    const id = ext.id || ext.consolePlugin;
-    if (!id) continue;
-    const existing = byId.get(id);
-    const next = existing ? mergePublicIntoTool(existing, ext) : toolFromPublic(ext);
-    if (next) byId.set(id, next);
-  }
-
-  const current = statsFromCache((await getConfigMap(CACHE_CONFIGMAP)) || undefined);
+  const cache = (await getConfigMap(CACHE_CONFIGMAP)) || undefined;
+  const current = statsFromCache(cache);
   for (const ext of result.catalog.extensions || []) {
     const id = ext.id || ext.consolePlugin;
     if (!id) continue;
@@ -370,12 +422,96 @@ export async function refreshPublicCatalogIntoCache(force = false): Promise<Sync
       : 'Synced from public catalog.',
   };
 
-  await writeConfigMap(CACHE_CONFIGMAP, {
-    'community.yaml': toCommunityYaml(Array.from(byId.values())),
+  const data: Record<string, string> = {
     'stats.json': JSON.stringify(current),
     'sync.json': JSON.stringify(status),
-  });
+  };
+  // A tab still running an older storefront than the cluster's must not put its older
+  // bundled catalog back (like ensureCacheSeeded); it only updates the stats. The cluster's
+  // version is the deployed one (the storefront Deployment's image tag); when that is
+  // unknown, the storefront's installed.json record (Change version can go back to an
+  // older storefront), else the one that seeded the cache.
+  const deployed = await deployedStorefront();
+  const clusterVersion = deployed?.version || installedFromCache(cache)[PLUGIN_ID]?.version || cache?.data?.['bundled-version'] || '';
+  if (compareSemver(STOREFRONT_VERSION, clusterVersion) >= 0) {
+    const byId = new Map(bundledCommunityTools().map((t) => [t.metadata.name, t]));
+    for (const raw of result.catalog.extensions || []) {
+      const ext = policy.publicCatalog === 'metadata-only' ? withoutRemoteManifests(raw) : raw;
+      const id = ext.id || ext.consolePlugin;
+      if (!id) continue;
+      const existing = byId.get(id);
+      const next = existing ? mergePublicIntoTool(existing, ext) : toolFromPublic(ext);
+      if (next) byId.set(id, next);
+    }
+    data['community.yaml'] = toCommunityYaml(Array.from(byId.values()));
+  }
+  await writeConfigMap(CACHE_CONFIGMAP, data);
+  // Best effort: users who may not write the cache still get the sync.
+  if (deployed) await refreshStorefrontRecord(deployed).catch(() => undefined);
   return status;
+}
+
+/**
+ * Brings the storefront's own installed.json entry to the deployed version (an oc apply
+ * upgrade doesn't update it). Read right before the write, and written only if the
+ * ConfigMap is unchanged since (resourceVersion); a conflict reads it again once.
+ */
+async function refreshStorefrontRecord(deployed: { version: string; image: string }): Promise<void> {
+  for (let attempt = 0; ; attempt += 1) {
+    const cm = await getConfigMap(CACHE_CONFIGMAP);
+    const installed = installedFromCache(cm || undefined);
+    const record = installed[PLUGIN_ID];
+    if (!cm || !record || record.version === deployed.version) return;
+    try {
+      await k8sPatch({
+        model: ConfigMapModel,
+        resource: cm,
+        data: [
+          { op: 'test', path: '/metadata/resourceVersion', value: cm.metadata?.resourceVersion },
+          {
+            op: 'replace',
+            path: '/data/installed.json',
+            value: JSON.stringify({ ...installed, [PLUGIN_ID]: { ...record, version: deployed.version, image: deployed.image } }),
+          },
+        ],
+      });
+      return;
+    } catch (e) {
+      const code = httpCode(e);
+      if ((code !== 409 && code !== 422) || attempt > 0) throw e;
+    }
+  }
+}
+
+type DeploymentLike = K8sResourceCommon & { spec?: { template?: { spec?: { containers?: Array<{ name?: string; image?: string }> } } } };
+
+/** Version and image of a storefront Deployment's plugin container; undefined when its tag has no version (a dev image). */
+export function storefrontVersionOf(dep?: DeploymentLike): { version: string; image: string } | undefined {
+  const containers = dep?.spec?.template?.spec?.containers || [];
+  const image = (containers.find((c) => c.name === 'plugin') || containers[0])?.image || '';
+  const version = image ? semverFromImage(image) : undefined;
+  return version ? { version, image } : undefined;
+}
+
+/** The storefront tile's installed version: the deployed one, else its own record, else this tab's. */
+export function storefrontTileVersion(deployed: string | undefined, record: string | undefined): string {
+  return deployed || record || STOREFRONT_VERSION;
+}
+
+/** Why a watched storefront ConfigMap can't be read, or '' (also when it doesn't exist yet: not seeded). */
+export function cacheReadError(err: unknown): string {
+  if (!err || httpCode(err) === 404) return '';
+  const e = err as { message?: string; json?: { message?: string } };
+  return e?.json?.message || e?.message || String(err);
+}
+
+/** The storefront version deployed on the cluster, or undefined when it can't be read. */
+async function deployedStorefront(): Promise<{ version: string; image: string } | undefined> {
+  try {
+    return storefrontVersionOf((await k8sGet({ model: DeploymentModel, name: PLUGIN_ID, ns: STOREFRONT_NS })) as DeploymentLike);
+  } catch {
+    return undefined;
+  }
 }
 
 async function patchStats(mutator: (stats: StatsMap) => void): Promise<void> {
@@ -440,40 +576,60 @@ export async function saveExternalTool(tool: CommunityTool): Promise<void> {
     spec: { ...tool.spec, source: 'external' },
   };
   const cm = await getConfigMap(EXTERNAL_CONFIGMAP);
-  const existing = externalToolsFromCache(cm || undefined);
+  const existing = parseExternalTools(cm);
   const next = [...existing.filter((t) => t.metadata.name !== nextTool.metadata.name), nextTool];
   await writeConfigMap(EXTERNAL_CONFIGMAP, { 'tools.yaml': toCommunityYaml(next) });
 }
 
+/**
+ * Add or remove one plugin in the Console's spec.plugins. The patch only applies
+ * if spec.plugins is unchanged since it was read (JSON-patch test), so a concurrent
+ * change by another admin or an operator is never overwritten: on a conflict it is
+ * read again and retried (RETRY_BACKOFF_MS). Status writes (frequent during a plugin rollout) don't
+ * conflict. A Console without spec.plugins yet must be wholly unchanged (resourceVersion).
+ */
 export async function setPluginEnabled(pluginName: string, enabled: boolean): Promise<void> {
-  const cons = (await k8sGet({
-    model: ConsoleOperatorModel,
-    name: 'cluster',
-  })) as ConsoleKind;
-  const current = cons.spec?.plugins || [];
-  const next = enabled
-    ? Array.from(new Set([...current, pluginName]))
-    : current.filter((p) => p !== pluginName);
-  await k8sPatch({
-    model: ConsoleOperatorModel,
-    resource: cons,
-    data: [
-      {
-        op: Array.isArray(cons.spec?.plugins) ? 'replace' : 'add',
-        path: '/spec/plugins',
-        value: next,
-      },
-    ],
-  });
+  for (let attempt = 0; ; attempt += 1) {
+    const cons = (await k8sGet({
+      model: ConsoleOperatorModel,
+      name: 'cluster',
+    })) as ConsoleKind;
+    const plugins = cons.spec?.plugins;
+    const current = plugins || [];
+    const next = enabled
+      ? Array.from(new Set([...current, pluginName]))
+      : current.filter((p) => p !== pluginName);
+    try {
+      await k8sPatch({
+        model: ConsoleOperatorModel,
+        resource: cons,
+        data: Array.isArray(plugins)
+          ? [
+              { op: 'test', path: '/spec/plugins', value: plugins },
+              { op: 'replace', path: '/spec/plugins', value: next },
+            ]
+          : [
+              { op: 'test', path: '/metadata/resourceVersion', value: cons.metadata?.resourceVersion },
+              { op: 'add', path: '/spec/plugins', value: next },
+            ],
+      });
+      return;
+    } catch (e) {
+      // 409 Conflict, or 422 when the test op failed: the Console changed meanwhile.
+      const code = httpCode(e);
+      if ((code !== 409 && code !== 422) || attempt >= RETRY_BACKOFF_MS.length) throw e;
+      await sleep(RETRY_BACKOFF_MS[attempt]);
+    }
+  }
 }
 
 /**
  * Why this storefront cannot install `version` correctly, or '' when it can.
- * A storefront older than a tool release only has the tool's previous bundle;
- * installing the newer version from it would run the new plugin against old
- * companions and RBAC (and record the update as done). Such a version needs
- * its own manifest on the catalog row, or a newer storefront. Older versions
- * and plugin-only tools are unaffected.
+ * A tool whose bundle has companions can only be installed at the bundle's
+ * version: any other version would only swap the plugin image and leave the
+ * companions and RBAC at the bundle's version (and record it as done). Such a
+ * version needs its own manifest on the catalog row; a newer one can also
+ * come from a newer storefront. Plugin-only tools are unaffected.
  */
 export function installBlocker(tool: CommunityTool, version?: ToolVersion): string {
   if (!version) return '';
@@ -482,6 +638,50 @@ export function installBlocker(tool: CommunityTool, version?: ToolVersion): stri
   if (version.deployYAML?.trim() || version.deployURL) return '';
   const bundled = BUNDLED_DEPLOY[tool.metadata.name] || BUNDLED_DEPLOY[tool.spec.consolePlugin];
   return bundled ? bundleBlocker(tool.spec.displayName, tool.spec.consolePlugin, bundled, version.version) : '';
+}
+
+/**
+ * The version picker's choices that installBlocker refuses, keyed by choice (a semver on
+ * this cluster, or a row label when the cluster version is unknown), and one note per
+ * distinct reason, for the picker to disable and explain them.
+ */
+export function pickerBlockers(
+  tool: CommunityTool,
+  choices: string[],
+  clusterMinor: string,
+  byLabel = false,
+): { blocked: Record<string, string>; notes: string[] } {
+  const blocked: Record<string, string> = {};
+  const groups = new Map<string, { reason: string; others: string[] }>();
+  for (const choice of choices) {
+    const row = byLabel ? findToolVersion(tool.spec, choice) : findVersionForSemver(tool.spec, choice, clusterMinor);
+    const reason = installBlocker(tool, row);
+    if (!reason) continue;
+    blocked[choice] = reason;
+    // Reasons that differ only in the version they name make one note.
+    const key = row?.version ? reason.replace(` ${row.version} `, ' ') : reason;
+    const group = groups.get(key);
+    if (group) group.others.push(choice);
+    else groups.set(key, { reason, others: [] });
+  }
+  const notes = Array.from(groups.values()).map((g) =>
+    g.others.length ? `${g.reason} The same applies to ${g.others.join(', ')}.` : g.reason,
+  );
+  return { blocked, notes };
+}
+
+/**
+ * The version one-click Add installs: `picked` (the default pick), or, when
+ * installBlocker refuses it, the newest compatible version this storefront can
+ * install. null when none can (the picker then shows why).
+ */
+export function installableDefault(tool: CommunityTool, picked: ToolVersion | undefined, clusterMinor: string): ToolVersion | undefined | null {
+  if (!installBlocker(tool, picked)) return picked;
+  for (const semver of compatibleSemvers(tool.spec, clusterMinor)) {
+    const row = findVersionForSemver(tool.spec, semver, clusterMinor);
+    if (row && !installBlocker(tool, row)) return row;
+  }
+  return null;
 }
 
 export async function resolveDeployYaml(
@@ -564,27 +764,159 @@ export type PreparedInstall = {
   /** Why this can't be installed on this cluster at all (independent of policy). */
   problems: string[];
   publicOnly: boolean;
+  /** Existing objects without this tool's label that the install takes over (always reviewed). */
+  unlabelledExisting: OwnershipReport['unlabelled'];
+  /** Updates: objects labelled as this tool's that the new bundle no longer has. They stay. */
+  leftInPlace: string[];
+  /** Set when the objects left in place couldn't be listed. */
+  leftInPlaceError?: string;
+};
+
+/** One object of a bundle and what the cluster has under its name (install preflight). */
+export type LiveObject = {
+  doc: K8sResourceCommon;
+  /** The object on the cluster; unset when it doesn't exist. */
+  live?: K8sResourceCommon;
+  /** Set when it couldn't be read (anything but "not found"). */
+  error?: string;
+};
+
+/** GET every object of the bundle. Nothing is changed. */
+async function readLiveObjects(docs: K8sResourceCommon[]): Promise<LiveObject[]> {
+  return Promise.all(
+    docs.map(async (doc): Promise<LiveObject> => {
+      const model = modelForKind(doc.kind || '');
+      const name = doc.metadata?.name;
+      if (!model || !name) return { doc };
+      try {
+        const ns = model.namespaced ? doc.metadata?.namespace : undefined;
+        return { doc, live: (await k8sGet({ model, name, ns })) as K8sResourceCommon };
+      } catch (e) {
+        return httpCode(e) === 404 ? { doc } : { doc, error: e instanceof Error ? e.message : String(e) };
+      }
+    }),
+  );
+}
+
+/**
+ * new: doesn't exist yet; owned: labelled as this tool's; unlabelled: exists without
+ * the label (for example installed before the storefront labelled objects);
+ * other-tool: labelled as another tool's.
+ */
+export type Ownership = 'new' | 'owned' | 'unlabelled' | 'other-tool';
+
+export function classifyOwnership(live: K8sResourceCommon | undefined, toolId: string): Ownership {
+  if (!live) return 'new';
+  const owner = live.metadata?.labels?.[EXTENSION_LABEL];
+  if (!owner) return 'unlabelled';
+  return owner === extensionLabelValue(toolId) ? 'owned' : 'other-tool';
+}
+
+/**
+ * Whether the tool counts as installed (its unlabelled objects are then adopted quietly):
+ * installed.json has it, or its ConsolePlugin exists and is labelled for it, or it is a
+ * catalog tool whose ConsolePlugin exists (installs from before the label). An external
+ * tool never claims a same-named ConsolePlugin it didn't install.
+ */
+export function countsAsInstalled(tool: CommunityTool, livePlugin: K8sResourceCommon | undefined, installedMap: InstalledMap): boolean {
+  if (installedMap[tool.metadata.name]) return true;
+  if (!livePlugin) return false;
+  return tool.spec.source !== 'external' || classifyOwnership(livePlugin, tool.metadata.name) === 'owned';
+}
+
+function objectText(o: K8sResourceCommon): string {
+  const ns = modelForKind(o.kind || '')?.namespaced ? o.metadata?.namespace : undefined;
+  return `${o.kind}/${o.metadata?.name}${ns ? ` in ${ns}` : ''}`;
+}
+
+export type OwnershipReport = {
+  /** Objects labelled as another tool's: the install is refused. */
+  conflicts: string[];
+  /** Existing objects without the label that the install takes over; `updated` when it changes them. */
+  unlabelled: { object: string; updated: boolean }[];
+  /** Namespaces the bundle has that already exist and aren't this tool's. */
+  foreignNamespaces: string[];
 };
 
 /**
- * The Roles and ClusterRoles from `yaml` as they exist on the cluster now, as a
- * YAML stream (JSON documents), so rbacDiff can compare them with the bundle.
- * Roles that don't exist yet are left out, so all of their rules count as added.
+ * Who owns the bundle's objects that already exist:
+ * - labelled as another tool's: a conflict, the install is refused;
+ * - unlabelled and cluster-scoped, or outside the tool's own namespace: shown on the
+ *   review screen (the install takes them over);
+ * - unlabelled in the tool's own namespace, or any unlabelled object of a tool that is
+ *   already installed: adopted quietly, so installs from before the label keep updating.
+ * An existing Namespace is the tool's own when it has this tool's label, or no label and
+ * the tool is installed; otherwise it is foreign.
  */
-async function liveRbacYaml(yaml: string): Promise<string> {
-  const docs: string[] = [];
-  for (const d of parseBundle(yaml)) {
-    if (!['ClusterRole', 'Role', 'ClusterRoleBinding', 'RoleBinding'].includes(d.kind)) continue;
-    const model = modelForKind(d.kind);
-    if (!model || !d.metadata?.name) continue;
-    try {
-      const live = (await k8sGet({ model, name: d.metadata.name, ns: d.metadata.namespace })) as K8sResourceCommon;
-      docs.push(JSON.stringify(live));
-    } catch (e) {
-      const err = e as { json?: { code?: number }; code?: number };
-      if (err?.json?.code === 404 || err?.code === 404) continue;
-      throw e;
+export function ownershipReport(objects: LiveObject[], toolId: string, installed: boolean): OwnershipReport {
+  const report: OwnershipReport = { conflicts: [], unlabelled: [], foreignNamespaces: [] };
+  const classes = objects.map((o) => (o.error ? undefined : classifyOwnership(o.live, toolId)));
+  const bundleNamespaces = new Set<string>();
+  objects.forEach((o, i) => {
+    if (o.doc.kind !== 'Namespace' || !o.doc.metadata?.name) return;
+    bundleNamespaces.add(o.doc.metadata.name);
+    if (classes[i] === 'other-tool' || (classes[i] === 'unlabelled' && !installed)) {
+      report.foreignNamespaces.push(o.doc.metadata.name);
     }
+  });
+  objects.forEach((o, i) => {
+    const kind = o.doc.kind || '';
+    if (classes[i] === 'other-tool') {
+      const owner = o.live?.metadata?.labels?.[EXTENSION_LABEL];
+      report.conflicts.push(
+        `${objectText(o.doc)} already exists and belongs to another tool (${EXTENSION_LABEL}: ${owner}). Installing this would take it over.`,
+      );
+    } else if (classes[i] === 'unlabelled' && !installed) {
+      const ns = modelForKind(kind)?.namespaced ? o.doc.metadata?.namespace : undefined;
+      const inOwnNamespace = !!ns && bundleNamespaces.has(ns) && !report.foreignNamespaces.includes(ns);
+      if (!inOwnNamespace) report.unlabelled.push({ object: objectText(o.doc), updated: updatesExisting(kind) });
+    }
+  });
+  return report;
+}
+
+/** Kinds checked for objects an update leaves behind. */
+const LEFT_IN_PLACE_KINDS = ['ClusterRole', 'ClusterRoleBinding', 'Role', 'RoleBinding', 'Deployment', 'Service', 'Route', 'NetworkPolicy'];
+
+/** Objects labelled as the tool's, in every namespace, of LEFT_IN_PLACE_KINDS. */
+async function listLabelled(toolId: string): Promise<K8sResourceCommon[]> {
+  const value = extensionLabelValue(toolId);
+  if (!value) return [];
+  const lists = await Promise.all(
+    LEFT_IN_PLACE_KINDS.map(async (kind) => {
+      const items = await k8sListItems<K8sResourceCommon>({
+        model: modelForKind(kind)!,
+        queryParams: { labelSelector: { matchLabels: { [EXTENSION_LABEL]: value } } },
+      });
+      return items.map((item) => ({ ...item, kind }));
+    }),
+  );
+  return ([] as K8sResourceCommon[]).concat(...lists);
+}
+
+/** The labelled objects that aren't in the new bundle: an update leaves them on the cluster. */
+export function leftInPlace(labelled: K8sResourceCommon[], docs: K8sResourceCommon[]): string[] {
+  const inBundle = new Set(docs.map(objectText));
+  return labelled
+    .map(objectText)
+    .filter((o) => !inBundle.has(o))
+    .sort();
+}
+
+const RBAC_KINDS = ['ClusterRole', 'Role', 'ClusterRoleBinding', 'RoleBinding'];
+
+/**
+ * The bundle's roles and bindings as they exist on the cluster now (from the
+ * preflight), as a YAML stream (JSON documents), so rbacDiff can compare them with
+ * the bundle. Roles that don't exist yet are left out, so all of their rules count
+ * as added. Throws when one couldn't be read.
+ */
+function liveRbacYaml(objects: LiveObject[]): string {
+  const docs: string[] = [];
+  for (const o of objects) {
+    if (!RBAC_KINDS.includes(o.doc.kind || '')) continue;
+    if (o.error) throw new Error(o.error);
+    if (o.live) docs.push(JSON.stringify(o.live));
   }
   return docs.join('\n---\n');
 }
@@ -659,6 +991,21 @@ export function manifestsWithheld(
   );
 }
 
+/**
+ * Whether a ConsolePlugin looks like a platform's or an operator's, not an earlier OCT
+ * install: its name doesn't start with oct-, or a manager label, an OLM label or an
+ * owner reference says something else manages it.
+ */
+function managedElsewhere(plugin: K8sResourceCommon, name: string): boolean {
+  const labels = plugin.metadata?.labels || {};
+  return (
+    !name.startsWith('oct-') ||
+    'app.kubernetes.io/managed-by' in labels ||
+    Object.keys(labels).some((k) => k === 'olm.managed' || k.startsWith('operators.coreos.com/')) ||
+    (plugin.metadata?.ownerReferences?.length || 0) > 0
+  );
+}
+
 export async function prepareInstall(
   tool: CommunityTool,
   version: ToolVersion | undefined,
@@ -669,7 +1016,30 @@ export async function prepareInstall(
     loadPolicy(),
     resolveDeployYaml(tool, version, clusterMinor),
   ]);
-  const profile = deriveProfile(yaml, { ownsStorefrontNamespace: ownsStorefrontNamespace(tool) });
+  const docs = splitYamlDocs(yaml);
+  const [objects, installedMap, labelled] = await Promise.all([
+    readLiveObjects(docs),
+    // Unreadable: nothing counts as installed (the preflight is then stricter, not looser).
+    getConfigMap(CACHE_CONFIGMAP).then((cm) => installedFromCache(cm || undefined), () => ({}) as InstalledMap),
+    action === 'update'
+      ? listLabelled(tool.metadata.name).then(
+          (items) => ({ items, error: undefined }),
+          (e) => ({ items: [], error: e instanceof Error ? e.message : String(e) }),
+        )
+      : { items: [], error: undefined },
+  ]);
+  const pluginName = tool.spec.consolePlugin;
+  // The plugin the install enables (and Remove disables), read even when the bundle doesn't ship it.
+  const pluginObj =
+    objects.find((o) => o.doc.kind === 'ConsolePlugin' && o.doc.metadata?.name === pluginName) ||
+    (await readLiveObjects([{ kind: 'ConsolePlugin', metadata: { name: pluginName } }]))[0];
+  const livePlugin = pluginObj.live;
+  const installed = countsAsInstalled(tool, livePlugin, installedMap);
+  const ownership = ownershipReport(objects, tool.metadata.name, installed);
+  const profile = deriveProfile(yaml, {
+    ownsStorefrontNamespace: ownsStorefrontNamespace(tool),
+    foreignNamespaces: ownership.foreignNamespaces,
+  });
   const declared = version?.security || tool.spec.security;
   const ownManifest = Boolean(version?.deployYAML?.trim() || (!version?.deployYAML && tool.spec.deployYAML?.trim()));
   const deployURL = ownManifest ? undefined : version?.deployURL || tool.spec.deployURL;
@@ -681,24 +1051,38 @@ export async function prepareInstall(
   let rbacCompareError: string | undefined;
   if (action === 'update') {
     try {
-      rbacChanges = rbacDiff(await liveRbacYaml(yaml), yaml);
+      rbacChanges = rbacDiff(liveRbacYaml(objects), yaml);
     } catch (e) {
       rbacCompareError = e instanceof Error ? e.message : String(e);
     }
   }
-  const problems: string[] = [];
+  const problems: string[] = [...ownership.conflicts];
+  // An external tool may not take over a ConsolePlugin that is another tool's, or an
+  // unlabelled one it has no installed.json record for (its own installs from before
+  // the label have one).
+  const pluginOwner = livePlugin ? classifyOwnership(livePlugin, tool.metadata.name) : 'new';
+  if (tool.spec.source === 'external' && (pluginOwner === 'other-tool' || (pluginOwner === 'unlabelled' && !installedMap[tool.metadata.name]))) {
+    const owner = livePlugin?.metadata?.labels?.[EXTENSION_LABEL];
+    const refusal = `ConsolePlugin ${pluginName} already exists on this cluster and isn't this tool's${owner ? ` (${EXTENSION_LABEL}: ${owner})` : ''}. An external tool can't take over an existing console plugin: give it its own spec.consolePlugin.`;
+    // The label hint only for what looks like an earlier OCT install, never for a platform or operator plugin.
+    const hint =
+      !owner && livePlugin && !managedElsewhere(livePlugin, pluginName)
+        ? ` If this tool installed it before the storefront labelled its objects, label it first: oc label consoleplugin ${pluginName} ${EXTENSION_LABEL}=${extensionLabelValue(tool.metadata.name)}`
+        : '';
+    problems.push(refusal + hint);
+  }
   if (manifestsWithheld(tool, version, { publicOnly, unverifiedRow, publicCatalog: policy.publicCatalog })) {
     problems.push(
       `The cluster policy (publicCatalog: ${policy.publicCatalog}) removed this version's install manifests, and the storefront doesn't generate replacements. Install a version from the storefront's bundled catalog, or ask a cluster admin to set publicCatalog: full.`,
     );
   }
-  const missing = await missingNamespaces(splitYamlDocs(yaml));
+  const missing = await missingNamespaces(docs);
   if (missing.length) {
     problems.push(
       `Namespace ${missing.join(', ')} does not exist on this cluster, and this tool puts objects there. It may need an operator (for example ODF) installed first.`,
     );
   }
-  const decision = evaluate(policy, {
+  let decision = evaluate(policy, {
     toolId: tool.metadata.name,
     source: tool.spec.source,
     publicOnly,
@@ -710,6 +1094,8 @@ export async function prepareInstall(
     rbacAdded: rbacChanges.map((r) => ({ role: r.role, added: r.added })),
     rbacCompareError,
   });
+  // Taking over objects that aren't this tool's is always shown, whatever the policy.
+  if (ownership.unlabelled.length && !decision.review) decision = { ...decision, review: true };
   return {
     tool,
     version,
@@ -725,6 +1111,9 @@ export async function prepareInstall(
     rbacCompareError,
     problems,
     publicOnly,
+    unlabelledExisting: ownership.unlabelled,
+    leftInPlace: leftInPlace(labelled.items, docs),
+    leftInPlaceError: labelled.error,
   };
 }
 
@@ -749,6 +1138,11 @@ export type AddExtensionOpts = {
   policy?: Policy;
   /** Anonymous cluster hash: the public API counts each cluster once per tool. */
   clusterHash?: string;
+  /**
+   * Runs after the apply succeeded and before the plugin is enabled (for example saving
+   * an external tool). A failure stops there: the plugin is not enabled.
+   */
+  beforeEnable?: () => Promise<void>;
 };
 
 export type AddExtensionResult = {
@@ -779,15 +1173,22 @@ export async function addExtension(
   const storageClassName =
     opts.storageClassName !== undefined ? opts.storageClassName : tool.spec.storageClassName;
   const log = await applyYaml(yaml, { storageClassName, extensionId: tool.metadata.name });
-  await setPluginEnabled(tool.spec.consolePlugin, true);
+  // Every storefront write comes before enabling the plugin: enabling a new plugin rolls
+  // the console within about a second, and console sessions are per pod, so later
+  // requests from this page can fail (401). The bookkeeping writes never block the install.
   if ((opts.action || 'add') === 'add') {
-    await incrementDownloads(tool.metadata.name, tool.spec.source, opts.policy, opts.clusterHash);
+    await incrementDownloads(tool.metadata.name, tool.spec.source, opts.policy, opts.clusterHash).catch((e) =>
+      warnings.push(`The download wasn't counted: ${firstLine(e)}`),
+    );
   }
   await recordInstalled(tool.metadata.name, {
     version: version?.version || '',
     channel: version?.channel || tool.spec.defaultChannel || DEFAULT_CHANNEL,
     image,
-  });
+  }).catch((e) => warnings.push(`The installed version wasn't recorded (ConfigMap ${CACHE_CONFIGMAP}): ${firstLine(e)}`));
+  if (opts.beforeEnable) await opts.beforeEnable();
+  // Last: if this fails, the tile offers Enable.
+  await setPluginEnabled(tool.spec.consolePlugin, true);
   return { log, warnings };
 }
 
@@ -827,7 +1228,10 @@ export async function enableExtension(tool: CommunityTool): Promise<void> {
   await setPluginEnabled(tool.spec.consolePlugin, true);
 }
 
-/** Default Remove: disable this ConsolePlugin only (leave Deployment; do not touch other tools). */
+/**
+ * Default Remove: disable this ConsolePlugin only. Its Deployments, ServiceAccounts,
+ * roles, bindings and Routes stay on the cluster; other tools are not touched.
+ */
 export async function removeExtension(tool: CommunityTool): Promise<void> {
   await setPluginEnabled(tool.spec.consolePlugin, false);
 }
@@ -835,13 +1239,27 @@ export async function removeExtension(tool: CommunityTool): Promise<void> {
 /** Remove an external tool from the external ConfigMap entirely (and disable the plugin). */
 export async function removeExternalTool(toolId: string): Promise<void> {
   const cm = await getConfigMap(EXTERNAL_CONFIGMAP);
-  const existing = externalToolsFromCache(cm || undefined);
+  const existing = parseExternalTools(cm);
   const match = existing.find((t) => t.metadata.name === toolId);
-  if (match) {
-    await setPluginEnabled(match.spec.consolePlugin, false);
-  }
   const next = existing.filter((t) => t.metadata.name !== toolId);
+  // Written first: disabling the plugin rolls the console, and later requests can fail (401).
   await writeConfigMap(EXTERNAL_CONFIGMAP, { 'tools.yaml': toCommunityYaml(next) });
+  if (!match) return;
+  try {
+    await setPluginEnabled(match.spec.consolePlugin, false);
+  } catch (e) {
+    // Don't leave an enabled plugin without a tile: put the entry back (best effort).
+    const restored = await writeConfigMap(EXTERNAL_CONFIGMAP, { 'tools.yaml': toCommunityYaml(existing) }).then(
+      () => true,
+      () => false,
+    );
+    throw new Error(
+      `Could not disable console plugin ${match.spec.consolePlugin}: ${firstLine(e)}. ` +
+        (restored
+          ? `${match.spec.displayName} stays in the external catalog; try again.`
+          : `${match.spec.displayName} was already removed from the external catalog: remove ${match.spec.consolePlugin} from spec.plugins of consoles.operator.openshift.io/cluster if it is still listed.`),
+    );
+  }
 }
 
 export function statsFor(id: string, stats: StatsMap): ExtensionStats {

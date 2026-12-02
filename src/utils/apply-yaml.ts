@@ -3,12 +3,11 @@ import {
   k8sCreate,
   k8sDelete,
   k8sGet,
-  k8sPatch,
   k8sUpdate,
   K8sModel,
   K8sResourceCommon,
 } from '@openshift-console/dynamic-plugin-sdk';
-import { DeploymentModel, modelForKind, NamespaceModel } from './k8s-models';
+import { modelForKind, NamespaceModel } from './k8s-models';
 
 /** Optional PVC annotation: suggested StorageClass. Empty = cluster default. Add UI can override. Never a lab class name in YAML. */
 export const PVC_STORAGE_CLASS_ANNOTATION = 'communitytools.io/storage-class';
@@ -26,10 +25,11 @@ export type ApplyYamlOpts = {
   extensionId?: string;
 };
 
-/** Label naming the catalog tool that created an object. */
+/**
+ * Label naming the catalog tool that created an object. A Namespace gets it only when
+ * the storefront creates it: an existing Namespace is never changed (it is not converged).
+ */
 export const EXTENSION_LABEL = 'communitytools.io/extension';
-/** Kinds that may be shared between tools or are cluster config: never labelled. */
-const UNLABELLED_KINDS = new Set(['Namespace', 'Console']);
 
 const LABEL_VALUE = /^[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$/;
 
@@ -47,10 +47,10 @@ export function extensionLabelValue(id: string): string {
     .replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g, '');
 }
 
-/** `doc` with the extension label added (a copy); unchanged for shared kinds or no id. */
+/** `doc` with the extension label added (a copy); unchanged without an id. */
 export function withExtensionLabel(doc: K8sResourceCommon, extensionId: string | undefined): K8sResourceCommon {
   const value = extensionId ? extensionLabelValue(extensionId) : '';
-  if (!value || UNLABELLED_KINDS.has(doc.kind || '')) return doc;
+  if (!value) return doc;
   return {
     ...doc,
     metadata: { ...doc.metadata, labels: { ...(doc.metadata?.labels || {}), [EXTENSION_LABEL]: value } },
@@ -208,7 +208,7 @@ export async function applyYaml(raw: string, opts: ApplyYamlOpts = {}): Promise<
     throw new Error('No Kubernetes documents found in YAML.');
   }
   docs = sortDocsForApply(
-    docs.map((d) => withExtensionLabel(withPvcStorageClass(d, opts.storageClassName), opts.extensionId)),
+    docs.map((d) => withAppliedResources(withExtensionLabel(withPvcStorageClass(d, opts.storageClassName), opts.extensionId))),
   );
   const unsupported = unsupportedKinds(docs);
   if (unsupported.length > 0) {
@@ -228,8 +228,10 @@ export async function applyYaml(raw: string, opts: ApplyYamlOpts = {}): Promise<
       `Namespace ${missing.join(', ')} does not exist on this cluster, and this bundle puts objects there (it may need an operator, such as ODF, installed first). Nothing was applied.`,
     );
   }
+  await refuseSelectorChanges(docs);
   const log: string[] = [];
   const created: { model: K8sModel; obj: K8sResourceCommon }[] = [];
+  const converged: string[] = [];
   for (const doc of docs) {
     const kind = doc.kind || 'Unknown';
     const name = doc.metadata?.name || '(unnamed)';
@@ -242,14 +244,14 @@ export async function applyYaml(raw: string, opts: ApplyYamlOpts = {}): Promise<
       if (alreadyExists(e)) {
         let updated = false;
         try {
-          if (kind === 'Deployment') updated = await patchDeploymentImages(doc);
-          else if (CONVERGE_KINDS.has(kind)) updated = await convergeToBundle(model, doc, log);
+          if (CONVERGE_KINDS.has(kind)) updated = await convergeExisting(model, doc, log);
         } catch (e2) {
-          throw await rolledBack(e2, `Updating the existing ${kind}/${name}`, created);
+          throw await rolledBack(e2, `Updating the existing ${kind}/${name}`, created, converged);
         }
+        if (updated) converged.push(`${kind}/${name}`);
         log.push(`${updated ? 'updated' : 'exists'} ${kind}/${name}`);
       } else {
-        throw await rolledBack(e, `Creating ${kind}/${name}`, created);
+        throw await rolledBack(e, `Creating ${kind}/${name}`, created, converged);
       }
     }
   }
@@ -257,17 +259,30 @@ export async function applyYaml(raw: string, opts: ApplyYamlOpts = {}): Promise<
 }
 
 /**
- * A create failed part-way through a bundle (for example an admission policy
- * denied it). Delete what THIS attempt created, newest first, so the install
- * doesn't stay half-applied. Objects that already existed are never touched.
- * Returns the error to throw, with what was undone (or left behind) appended.
+ * A create or update failed part-way through a bundle (for example an admission
+ * policy denied it). Delete what THIS attempt created, newest first, so the
+ * install doesn't stay half-applied. Objects that already existed are never
+ * deleted. Once an existing object was updated, nothing is deleted: the updated
+ * objects may need the new ones (a Deployment that now mounts a new ConfigMap),
+ * and running the update again finishes it. Returns the error to throw, with
+ * what was undone (or left in place) appended.
  */
 async function rolledBack(
   err: unknown,
   failed: string,
   created: { model: K8sModel; obj: K8sResourceCommon }[],
+  converged: string[] = [],
 ): Promise<Error> {
   const why = err instanceof Error ? err.message : String(err);
+  const fail = (note: string) => Object.assign(new Error(`${failed} failed: ${why} ${note}`), { cause: err });
+  if (converged.length) {
+    const kept = created.map(({ obj }) => `${obj.kind}/${obj.metadata?.name || '(unnamed)'}`);
+    return fail(
+      `Already updated to this version (not reverted): ${converged.join(', ')}.` +
+        (kept.length ? ` Created by this update and left in place, since the updated objects may need them: ${kept.join(', ')}.` : '') +
+        ' Fix the cause and run the update again to finish it.',
+    );
+  }
   const left: string[] = [];
   for (const { model, obj } of [...created].reverse()) {
     const label = `${obj.kind}/${obj.metadata?.name || '(unnamed)'}`;
@@ -300,18 +315,55 @@ async function rolledBack(
   if (namespaces.length) {
     note += ` Namespace ${namespaces.join(', ')} takes a moment to finish deleting: retry once \`oc get namespace ${namespaces[0]}\` no longer finds it.`;
   }
-  const out = new Error(`${failed} failed: ${why} ${note}`);
-  (out as Error & { cause?: unknown }).cause = err;
-  return out;
+  return fail(note);
 }
 
 /**
- * Kinds an Add/Update converges to the bundle when they already exist. An
- * upgraded controller with the previous CRD (schema, status enums) or
- * permissions is broken, so these must match the version being installed.
- * Everything else that exists keeps its cluster state: Deployments only get
- * new images (env, replicas and resources may be tuned by the admin), and
- * Services, Secrets, ConfigMaps and PVCs are never touched.
+ * Deployment annotation naming the env vars whose cluster values survive an
+ * Add/Update ("NAME1,NAME2"): the settings a tool lets admins tune. Every other
+ * env var comes from the bundle.
+ */
+export const PRESERVE_ENV_ANNOTATION = 'communitytools.io/preserve-env';
+
+/**
+ * Deployment annotation the storefront writes: each container's resources as it
+ * applied them (JSON, by container name). An update keeps the cluster's resources
+ * only when they differ from these (an admin changed them).
+ */
+export const APPLIED_RESOURCES_ANNOTATION = 'communitytools.io/applied-resources';
+
+/** `doc` with APPLIED_RESOURCES_ANNOTATION set when it is a Deployment (a copy). */
+function withAppliedResources(doc: K8sResourceCommon): K8sResourceCommon {
+  if (doc.kind !== 'Deployment') return doc;
+  const pod = (doc as Obj & { spec?: DeploymentSpec }).spec?.template?.spec;
+  const applied: Record<string, unknown> = {};
+  for (const c of [...(pod?.containers || []), ...(pod?.initContainers || [])]) {
+    if (c.name) applied[c.name] = c.resources || {};
+  }
+  return {
+    ...doc,
+    metadata: { ...doc.metadata, annotations: { ...(doc.metadata?.annotations || {}), [APPLIED_RESOURCES_ANNOTATION]: JSON.stringify(applied) } },
+  };
+}
+
+/** What APPLIED_RESOURCES_ANNOTATION on a live Deployment records; undefined without one. */
+function appliedResources(live: Obj & K8sResourceCommon): Record<string, unknown> | undefined {
+  const raw = live.metadata?.annotations?.[APPLIED_RESOURCES_ANNOTATION];
+  if (!raw) return undefined;
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Kinds an Add/Update converges to the bundle when they already exist: the
+ * bundle wins for the objects a tool owns, so an upgraded tool runs with this
+ * version's CRDs, RBAC, pod template, Services, Routes and NetworkPolicies.
+ * keepClusterState lists the little cluster state that is kept. Namespaces,
+ * Secrets and PVCs are never touched: they hold data or are shared.
  */
 const CONVERGE_KINDS = new Set([
   'CustomResourceDefinition',
@@ -320,98 +372,334 @@ const CONVERGE_KINDS = new Set([
   'ClusterRoleBinding',
   'RoleBinding',
   'ConsolePlugin',
+  'ServiceAccount',
+  'ConfigMap',
+  'Service',
+  'Route',
+  'NetworkPolicy',
+  'Deployment',
 ]);
+
+/** Whether an Add/Update changes an object of this kind that already exists. */
+export function updatesExisting(kind: string): boolean {
+  return CONVERGE_KINDS.has(kind);
+}
+
+/**
+ * Never change an existing object labelled for another tool. prepareInstall's
+ * preflight already refuses such installs; this re-checks at apply time.
+ */
+function refuseOtherToolsObject(doc: K8sResourceCommon, live: K8sResourceCommon): void {
+  const mine = doc.metadata?.labels?.[EXTENSION_LABEL];
+  if (!mine) return;
+  const owner = live?.metadata?.labels?.[EXTENSION_LABEL];
+  if (owner && owner !== mine) {
+    throw new Error(`it belongs to another tool (${EXTENSION_LABEL}: ${owner}) and was not changed.`);
+  }
+}
+
+/** Waits before each retry of a write that conflicted with someone else's (409). */
+export const RETRY_BACKOFF_MS = [200, 400, 800];
+
+export const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Read an existing object, re-check its owner and converge it to the bundle. A 409
+ * (it changed in between, for example a status write during a rollout) reads it
+ * again and retries, with RETRY_BACKOFF_MS.
+ */
+async function convergeExisting(model: K8sModel, doc: K8sResourceCommon, log: string[]): Promise<boolean> {
+  for (let attempt = 0; ; attempt += 1) {
+    const live = (await k8sGet({ model, name: doc.metadata?.name, ns: doc.metadata?.namespace })) as Obj & K8sResourceCommon;
+    refuseOtherToolsObject(doc, live);
+    try {
+      return await convergeToBundle(model, doc, live, log);
+    } catch (e) {
+      if ((e as { json?: { code?: number } })?.json?.code !== 409) throw e;
+      if (attempt >= RETRY_BACKOFF_MS.length) throw new Error('the object changed while updating; run the update again.');
+      await sleep(RETRY_BACKOFF_MS[attempt]);
+    }
+  }
+}
+
+/** Why a Deployment can't be updated to `doc` (its immutable selector changed), or ''. */
+function selectorChange(doc: K8sResourceCommon, live: Obj & K8sResourceCommon): string {
+  const want = (doc as Obj & { spec?: DeploymentSpec }).spec?.selector;
+  const have = (live.spec as DeploymentSpec | undefined)?.selector;
+  if (!want || !have || sameJson(want, have)) return '';
+  const { name, namespace } = doc.metadata || {};
+  return `its spec.selector ${JSON.stringify(have)} differs from this version's ${JSON.stringify(want)}, and Kubernetes doesn't allow changing it. Delete the Deployment (oc delete deployment ${name} -n ${namespace}) and run the update again; it is then created from this version.`;
+}
+
+/**
+ * Refuse the update before the first write when an existing Deployment's selector
+ * changed, so that can't stop it half-way. Deployments that don't exist yet, or
+ * can't be read, are left to the apply.
+ */
+async function refuseSelectorChanges(docs: K8sResourceCommon[]): Promise<void> {
+  for (const doc of docs) {
+    if (doc.kind !== 'Deployment') continue;
+    let live: Obj & K8sResourceCommon;
+    try {
+      live = (await k8sGet({ model: modelForKind('Deployment') as K8sModel, name: doc.metadata?.name, ns: doc.metadata?.namespace })) as Obj &
+        K8sResourceCommon;
+    } catch {
+      continue;
+    }
+    const why = live ? selectorChange(doc, live) : '';
+    if (why) throw new Error(`Updating the existing Deployment/${doc.metadata?.name} failed: ${why} Nothing was applied.`);
+  }
+}
 
 const NON_SPEC_KEYS = new Set(['apiVersion', 'kind', 'metadata', 'status']);
 
-async function convergeToBundle(model: K8sModel, doc: K8sResourceCommon, log: string[]): Promise<boolean> {
+type Obj = Record<string, unknown>;
+
+/** JSON with sorted keys, so objects compare equal whatever their key order. */
+function canonical(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (!value || typeof value !== 'object') return value;
+  const out: Obj = {};
+  for (const k of Object.keys(value as Obj).sort()) out[k] = canonical((value as Obj)[k]);
+  return out;
+}
+
+function sameJson(a: unknown, b: unknown): boolean {
+  return JSON.stringify(canonical(a)) === JSON.stringify(canonical(b));
+}
+
+/** Converge `existing` (the object on the cluster) to the bundle's `doc`; true when it changed. */
+async function convergeToBundle(model: K8sModel, doc: K8sResourceCommon, existing: Obj & K8sResourceCommon, log: string[]): Promise<boolean> {
   const name = doc.metadata?.name;
   const ns = doc.metadata?.namespace;
-  if (!name) return false;
-  const existing = (await k8sGet({ model, name, ns })) as Record<string, unknown> & K8sResourceCommon;
-  const want = doc as Record<string, unknown>;
+  // A copy: keepClusterState edits it.
+  const want = JSON.parse(JSON.stringify(doc)) as Obj & K8sResourceCommon;
   // roleRef is immutable; a changed one needs delete + create, which is not
   // something to do silently during an upgrade.
-  if (want.roleRef && JSON.stringify(want.roleRef) !== JSON.stringify(existing.roleRef)) {
+  if (want.roleRef && !sameJson(want.roleRef, existing.roleRef)) {
     log.push(`skipped ${doc.kind}/${name}: roleRef differs from the installed one`);
     return false;
   }
-  const next: Record<string, unknown> = { ...existing };
-  let changed = false;
+  // Also immutable (checked before the first write too), and the update would fail with a raw API error.
+  const changed = doc.kind === 'Deployment' ? selectorChange(doc, existing) : '';
+  if (changed) throw new Error(changed);
+  const next: Obj = { ...existing };
   for (const key of Object.keys(want)) {
-    if (NON_SPEC_KEYS.has(key)) continue;
-    if (JSON.stringify(want[key]) !== JSON.stringify(existing[key])) {
-      next[key] = want[key];
-      changed = true;
-    }
+    if (!NON_SPEC_KEYS.has(key)) next[key] = want[key];
   }
-  const labels = { ...(existing.metadata?.labels || {}), ...(doc.metadata?.labels || {}) };
-  if (JSON.stringify(labels) !== JSON.stringify(existing.metadata?.labels || {})) {
-    next.metadata = { ...existing.metadata, labels };
-    changed = true;
+  const metadata: Obj = { ...existing.metadata };
+  for (const key of ['labels', 'annotations'] as const) {
+    const add = doc.metadata?.[key];
+    if (add && Object.keys(add).length) metadata[key] = { ...(existing.metadata?.[key] || {}), ...add };
   }
-  if (!changed) return false;
-  await k8sUpdate({ model, data: next as K8sResourceCommon, name, ns });
-  return true;
+  next.metadata = metadata;
+  keepClusterState(doc.kind || '', next, existing, preserveEnvNames(doc));
+  if (sameJson(next, existing)) return false;
+  // Full update with the fetched resourceVersion: a concurrent change fails (409) instead of being lost.
+  const out = (await k8sUpdate({ model, data: next as K8sResourceCommon, name, ns })) as K8sResourceCommon | undefined;
+  // The API server skips a write that changes nothing (after defaulting) and returns the same resourceVersion.
+  const before = existing.metadata?.resourceVersion;
+  return !before || out?.metadata?.resourceVersion !== before;
 }
 
 type EnvVar = { name?: string; value?: string; valueFrom?: unknown };
-type ContainerList = Array<{ name?: string; image?: string; env?: EnvVar[] }>;
+type Container = {
+  name?: string;
+  resources?: Record<string, unknown>;
+  env?: EnvVar[];
+  envFrom?: unknown[];
+  volumeMounts?: { name?: string; mountPath?: string }[];
+};
+type PodSpec = {
+  containers?: Container[];
+  initContainers?: Container[];
+  volumes?: { name?: string }[];
+} & { [K in (typeof POD_SCHEDULING_KEYS)[number]]?: unknown };
+type DeploymentSpec = { replicas?: number; selector?: unknown; template?: { spec?: PodSpec } };
+type ServicePort = { port?: number; protocol?: string; nodePort?: number };
+type ServiceSpec = {
+  type?: string;
+  clusterIP?: string;
+  clusterIPs?: string[];
+  ipFamilies?: string[];
+  ipFamilyPolicy?: string;
+  ports?: ServicePort[];
+};
+type CrdVersion = { name?: string; served?: boolean; storage?: boolean };
+type CrdLike = { spec?: { versions?: CrdVersion[] }; status?: { storedVersions?: string[] } };
 
-function deploymentContainers(doc: K8sResourceCommon): ContainerList {
-  const spec = (doc as { spec?: { template?: { spec?: { containers?: ContainerList } } } }).spec;
-  return spec?.template?.spec?.containers || [];
-}
-
-type JsonPatchOp = { op: string; path: string; value: unknown };
-
-/**
- * JSON-patch ops that upgrade the running containers to the bundle: each
- * container (matched by name) gets the bundle's image, plus any env var the
- * bundle defines that the container does not have yet. A new release can
- * need a new setting (Shift-on-Shift 0.2.0 needs DNS_MODE); without this an
- * upgraded Deployment runs the new image with the old configuration.
- * Existing env vars are never changed or removed: the admin may have tuned them.
- */
-export function deploymentUpgradeOps(current: ContainerList, wanted: ContainerList): JsonPatchOp[] {
-  const ops: JsonPatchOp[] = [];
-  current.forEach((c, idx) => {
-    const w = wanted.find((x) => x.name === c.name) || (current.length === 1 && wanted.length === 1 ? wanted[0] : undefined);
-    if (!w) return;
-    const base = `/spec/template/spec/containers/${idx}`;
-    if (w.image && w.image !== c.image) {
-      ops.push({ op: 'replace', path: `${base}/image`, value: w.image });
-    }
-    const have = new Set((c.env || []).map((e) => e.name));
-    const missing = (w.env || []).filter((e) => e.name && !have.has(e.name));
-    if (missing.length === 0) return;
-    if (!c.env) {
-      ops.push({ op: 'add', path: `${base}/env`, value: missing });
-    } else {
-      for (const e of missing) ops.push({ op: 'add', path: `${base}/env/-`, value: e });
-    }
-  });
-  return ops;
+function preserveEnvNames(doc: K8sResourceCommon): string[] {
+  return (doc.metadata?.annotations?.[PRESERVE_ENV_ANNOTATION] || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
 }
 
 /**
- * Upgrade an existing Deployment (see deploymentUpgradeOps). Covers companion
- * Deployments such as an orchestrator, not just the plugin. Same ConsolePlugin
- * name cannot run two versions.
+ * The preserve list: cluster state kept when an existing object converges to
+ * the bundle. `next` already holds the bundle's fields (copies); `live` is the
+ * object on the cluster.
+ *  - Deployment: `spec.replicas`; each container's `resources` (matched by
+ *    name) when an admin changed them, i.e. they differ from what
+ *    APPLIED_RESOURCES_ANNOTATION recorded (without a record, any non-empty
+ *    ones, recorded as written so the next release's land); env vars and
+ *    envFrom entries only the cluster has (an admin's, such as HTTP_PROXY);
+ *    the env vars named in PRESERVE_ENV_ANNOTATION, as the cluster has them;
+ *    volumes and volumeMounts the bundle doesn't define (by name; a mount also
+ *    not at a path the bundle uses), such as a trusted CA bundle; and the pod's
+ *    nodeSelector, tolerations, affinity, priorityClassName and
+ *    topologySpreadConstraints when the bundle sets none. Every other env var
+ *    the bundle defines takes the bundle's value.
+ *  - Service: what the cluster allocated and can't change (clusterIP(s), IP
+ *    families and their policy unless the bundle sets one) and node ports. The
+ *    API server keeps most of these on update by itself; setting them here is
+ *    harmless and keeps the update independent of that.
+ *  - Route: `spec.host` when the bundle sets none (the router generated it), and
+ *    `spec.tls` when the bundle sets none (an admin or cert-manager added it).
+ *  - ServiceAccount: `secrets` and `imagePullSecrets` the cluster added.
+ *  - ConfigMap: keys the bundle doesn't define. Tools may keep runtime data in
+ *    their ConfigMaps; only the keys the bundle ships are its to change.
+ *  - CustomResourceDefinition: versions still in `status.storedVersions`
+ *    (served, not storage) that the bundle dropped; the API server rejects
+ *    removing them, and objects stored in them must stay readable.
  */
-async function patchDeploymentImages(doc: K8sResourceCommon): Promise<boolean> {
-  const name = doc.metadata?.name;
-  const ns = doc.metadata?.namespace;
-  const wanted = deploymentContainers(doc);
-  if (!name || !ns || wanted.length === 0) return false;
-  try {
-    const existing = (await k8sGet({ model: DeploymentModel, name, ns })) as K8sResourceCommon;
-    const ops = deploymentUpgradeOps(deploymentContainers(existing), wanted);
-    if (ops.length === 0) return false;
-    await k8sPatch({ model: DeploymentModel, resource: existing, data: ops });
-    return true;
-  } catch {
-    return false;
+function keepClusterState(kind: string, next: Obj, live: Obj, preserveEnv: string[]): void {
+  if (kind === 'Deployment') {
+    const record = keepDeploymentState(next.spec as DeploymentSpec, live.spec as DeploymentSpec, preserveEnv, appliedResources(live as Obj & K8sResourceCommon));
+    const meta = next.metadata as { annotations?: Record<string, string> };
+    meta.annotations = { ...(meta.annotations || {}), [APPLIED_RESOURCES_ANNOTATION]: JSON.stringify(record) };
+  } else if (kind === 'Service') keepServiceState(next.spec as ServiceSpec, live.spec as ServiceSpec);
+  else if (kind === 'Route') {
+    const spec = next.spec as { host?: string; tls?: unknown } | undefined;
+    const have = live.spec as { host?: string; tls?: unknown } | undefined;
+    if (spec && !spec.host && have?.host) spec.host = have.host;
+    if (spec && !spec.tls && have?.tls) spec.tls = have.tls;
+  } else if (kind === 'ServiceAccount') {
+    for (const key of ['secrets', 'imagePullSecrets']) {
+      const have = live[key] as { name?: string }[] | undefined;
+      if (!Array.isArray(have) || have.length === 0) continue;
+      const out = Array.isArray(next[key]) ? [...(next[key] as { name?: string }[])] : [];
+      for (const ref of have) if (!out.some((r) => r?.name === ref?.name)) out.push(ref);
+      next[key] = out;
+    }
+  } else if (kind === 'ConfigMap') {
+    for (const key of ['data', 'binaryData']) {
+      if (next[key] && typeof next[key] === 'object') next[key] = { ...((live[key] as Obj) || {}), ...(next[key] as Obj) };
+    }
+  } else if (kind === 'CustomResourceDefinition') {
+    const versions = (next as CrdLike).spec?.versions;
+    if (!Array.isArray(versions)) return;
+    for (const stored of (live as CrdLike).status?.storedVersions || []) {
+      if (versions.some((v) => v.name === stored)) continue;
+      const old = (live as CrdLike).spec?.versions?.find((v) => v.name === stored);
+      if (old) versions.push({ ...old, served: true, storage: false });
+    }
+  }
+}
+
+function hasResources(r?: Record<string, unknown>): boolean {
+  return Boolean(r && Object.values(r).some((v) => v && typeof v === 'object' && Object.keys(v).length > 0));
+}
+
+/** Pod settings an admin may add (scheduling): kept when the bundle sets none. */
+const POD_SCHEDULING_KEYS = ['nodeSelector', 'tolerations', 'affinity', 'priorityClassName', 'topologySpreadConstraints'] as const;
+
+/** `want` plus the entries of `have` that `isNew` accepts (cluster-only ones); undefined when both are empty. */
+function withClusterOnly<T>(want: T[] | undefined, have: T[] | undefined, isNew: (x: T, want: T[]) => boolean): T[] | undefined {
+  const out = [...(want || [])];
+  for (const x of have || []) if (isNew(x, out)) out.push(x);
+  return out.length ? out : want;
+}
+
+/**
+ * Keeps the cluster state listed at keepClusterState in `spec` (the bundle's copy).
+ * Returns what APPLIED_RESOURCES_ANNOTATION records: the bundle's resources for
+ * containers the old record knew (so an admin's change stays one), and the
+ * resources written for the others.
+ */
+function keepDeploymentState(
+  spec: DeploymentSpec | undefined,
+  live: DeploymentSpec | undefined,
+  preserveEnv: string[],
+  applied: Record<string, unknown> | undefined,
+): Record<string, unknown> {
+  const record: Record<string, unknown> = {};
+  const pod = spec?.template?.spec;
+  const livePod = live?.template?.spec;
+  if (spec && live && live.replicas !== undefined) spec.replicas = live.replicas;
+  if (pod && livePod) {
+    for (const key of POD_SCHEDULING_KEYS) if (pod[key] === undefined && livePod[key] !== undefined) pod[key] = livePod[key] as never;
+    pod.volumes = withClusterOnly(pod.volumes, livePod.volumes, (v, want) => !want.some((x) => x.name === v.name));
+  }
+  for (const list of ['containers', 'initContainers'] as const) {
+    for (const c of pod?.[list] || []) {
+      const name = c.name || '';
+      const bundled = c.resources || {};
+      const have = livePod?.[list]?.find((x) => x.name === c.name);
+      if (have) {
+        const known = Boolean(applied && name in applied);
+        if (hasResources(have.resources) && !(known && sameResources(have.resources, applied![name]))) c.resources = have.resources;
+        record[name] = known ? bundled : c.resources || {};
+        const env = [...(c.env || [])];
+        for (const e of have.env || []) {
+          const i = env.findIndex((x) => x.name === e.name);
+          if (i < 0) env.push(e);
+          else if (preserveEnv.includes(e.name || '')) env[i] = e;
+        }
+        if (env.length) c.env = env;
+        c.envFrom = withClusterOnly(c.envFrom, have.envFrom, (e, want) => !want.some((x) => sameJson(x, e)));
+        c.volumeMounts = withClusterOnly(c.volumeMounts, have.volumeMounts, (m, want) =>
+          !want.some((x) => x.name === m.name || x.mountPath === m.mountPath),
+        );
+      } else {
+        record[name] = bundled;
+      }
+    }
+  }
+  return record;
+}
+
+/** Binary and decimal suffixes of Kubernetes quantities, as [multiplier, divisor]. */
+const QUANTITY_SUFFIX: Record<string, [number, number]> = {
+  '': [1, 1], m: [1, 1000], k: [1e3, 1], M: [1e6, 1], G: [1e9, 1], T: [1e12, 1], P: [1e15, 1], E: [1e18, 1],
+  Ki: [2 ** 10, 1], Mi: [2 ** 20, 1], Gi: [2 ** 30, 1], Ti: [2 ** 40, 1], Pi: [2 ** 50, 1], Ei: [2 ** 60, 1],
+};
+
+/** A Kubernetes quantity as a number ("1" = 1 = "1000m", "1Gi" = "1024Mi"); anything else unchanged. */
+function quantity(v: unknown): unknown {
+  if (typeof v !== 'string' && typeof v !== 'number') return v;
+  const m = /^([+-]?(?:\d+\.?\d*|\.\d+))(?:[eE]([+-]?\d+)|(Ki|Mi|Gi|Ti|Pi|Ei|m|k|M|G|T|P|E))?$/.exec(String(v).trim());
+  if (!m) return v;
+  const exp = Number(m[2] || 0);
+  const [mul, div] = m[2] !== undefined ? (exp >= 0 ? [10 ** exp, 1] : [1, 10 ** -exp]) : QUANTITY_SUFFIX[m[3] || ''];
+  return (Number(m[1]) * mul) / div;
+}
+
+/** Resources compared by value: the API server rewrites quantities ("1000m" → "1", 1 → "1"). */
+function sameResources(a: unknown, b: unknown): boolean {
+  const norm = (r: unknown) => {
+    if (!r || typeof r !== 'object') return r;
+    const out: Obj = { ...(r as Obj) };
+    for (const key of ['limits', 'requests']) {
+      const q = out[key];
+      if (q && typeof q === 'object') out[key] = Object.fromEntries(Object.entries(q as Obj).map(([k, v]) => [k, quantity(v)]));
+    }
+    return out;
+  };
+  return sameJson(norm(a), norm(b));
+}
+
+function keepServiceState(spec: ServiceSpec | undefined, live: ServiceSpec | undefined): void {
+  if (!spec || !live) return;
+  if (live.clusterIP !== undefined) spec.clusterIP = live.clusterIP;
+  if (live.clusterIPs !== undefined) spec.clusterIPs = live.clusterIPs;
+  if (live.ipFamilies !== undefined) spec.ipFamilies = live.ipFamilies;
+  if (spec.ipFamilyPolicy === undefined && live.ipFamilyPolicy !== undefined) spec.ipFamilyPolicy = live.ipFamilyPolicy;
+  // Node ports only exist on these types; a bundle that makes the Service ClusterIP drops them.
+  if (spec.type !== 'NodePort' && spec.type !== 'LoadBalancer') return;
+  for (const p of spec.ports || []) {
+    const old = live.ports?.find((x) => x.port === p.port && (x.protocol || 'TCP') === (p.protocol || 'TCP'));
+    if (old?.nodePort && p.nodePort === undefined) p.nodePort = old.nodePort;
   }
 }
 

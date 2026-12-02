@@ -268,6 +268,161 @@ metadata: { name: cm, namespace: oct-x }`;
     expect(lvl(own)).toBe('plugin');
   });
 
+  describe('Roles and RoleBindings in a platform namespace are judged by their rules and bindings', () => {
+    const OWN_NS = 'apiVersion: v1\nkind: Namespace\nmetadata: { name: oct-x }\n---\n';
+    const role = (ns: string, rules: string) => `
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: { name: r, namespace: ${ns} }
+rules: ${rules}`;
+    const binding = (ns: string, kind: string, name: string, subjects = '[{ kind: ServiceAccount, name: sa, namespace: oct-x }]') => `
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: { name: rb, namespace: ${ns} }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ${kind}, name: ${name} }
+subjects: ${subjects}`;
+    const both = (ns: string, rules: string, subjects?: string) => `${OWN_NS}${role(ns, rules)}\n---${binding(ns, 'Role', 'r', subjects)}`;
+    const READ = `[{ apiGroups: [template.openshift.io], resources: [templates], verbs: [get, list] }]`;
+
+    it('a read-only Role there, bound to the bundle\'s own ServiceAccount, rates by its rules', () => {
+      const y = both('openshift', READ);
+      expect(ids(y)).not.toContain('object-in-platform-namespace');
+      expect(lvl(y)).toBe('cluster-read');
+    });
+
+    it.each([
+      ['configmaps update in openshift-config (the admin kubeconfig client CA)', 'openshift-config', `[{ apiGroups: [""], resources: [configmaps], verbs: [update] }]`, 'rbac-platform-namespace-write'],
+      ['secrets create in openshift-storage (token Secrets for privileged ServiceAccounts)', 'openshift-storage', `[{ apiGroups: [""], resources: [secrets], verbs: [create] }]`, 'rbac-platform-namespace-write'],
+      ['get of one named Secret (a Ceph admin keyring)', 'openshift-storage', `[{ apiGroups: [""], resources: [secrets], resourceNames: [rook-ceph-admin-keyring], verbs: [get] }]`, 'rbac-cluster-secrets-read'],
+      ['any other write (create DataVolumes)', 'openshift-virtualization-os-images', `[{ apiGroups: [cdi.kubevirt.io], resources: [datavolumes], verbs: [create] }]`, 'rbac-platform-namespace-write'],
+      ['pods/exec', 'openshift-config', `[{ apiGroups: [""], resources: [pods/exec], verbs: [create] }]`, 'rbac-cluster-pods-exec'],
+      ['a wildcard', 'openshift-config', `[{ apiGroups: [""], resources: ["*"], verbs: [get] }]`, 'rbac-wildcard'],
+      ['workload creation', 'openshift-config', `[{ apiGroups: [apps], resources: [deployments], verbs: [create] }]`, 'rbac-cluster-workload-create'],
+      ['RBAC writes', 'openshift-config', `[{ apiGroups: [rbac.authorization.k8s.io], resources: [rolebindings], verbs: [create] }]`, 'rbac-cluster-rbac-write'],
+    ])('a Role there with %s is privileged, bound or not', (_what, ns, rules, finding) => {
+      for (const y of [both(ns, rules), `${OWN_NS}${role(ns, rules)}`]) {
+        expect(ids(y)).toContain(finding);
+        expect(lvl(y)).toBe('privileged');
+      }
+    });
+
+    it.each([
+      ['every authenticated user', '[{ kind: Group, apiGroup: rbac.authorization.k8s.io, name: "system:authenticated" }]'],
+      ['every ServiceAccount', '[{ kind: Group, apiGroup: rbac.authorization.k8s.io, name: "system:serviceaccounts" }]'],
+      ['a user', '[{ kind: User, apiGroup: rbac.authorization.k8s.io, name: alice }]'],
+      ['another namespace\'s ServiceAccount', '[{ kind: ServiceAccount, name: sa, namespace: team-a }]'],
+      ['a ServiceAccount of the platform namespace itself', '[{ kind: ServiceAccount, name: default }]'],
+    ])('a RoleBinding there for %s stays privileged, even to a read-only Role', (_who, subjects) => {
+      const y = both('openshift', READ, subjects);
+      expect(ids(y)).toContain('object-in-platform-namespace');
+      expect(lvl(y)).toBe('privileged');
+    });
+
+    it.each(['cluster-admin', 'admin', 'edit'])('a RoleBinding there to %s is privileged', (name) => {
+      const y = `${OWN_NS}${binding('kube-system', 'ClusterRole', name)}`;
+      expect(ids(y)).toContain(name === 'cluster-admin' ? 'rbac-binds-cluster-admin' : `rbac-binds-builtin-${name}`);
+      expect(lvl(y)).toBe('privileged');
+    });
+
+    it('a RoleBinding there to a role the bundle does not define is privileged (its rules are unknown)', () => {
+      for (const y of [`${OWN_NS}${binding('openshift', 'Role', 'existing')}`, `${OWN_NS}${binding('openshift', 'ClusterRole', 'some-operator-role')}`]) {
+        expect(ids(y)).toContain('rbac-binds-external-role');
+        expect(lvl(y)).toBe('privileged');
+      }
+    });
+
+    it('every other kind there is still privileged', () => {
+      const sa = `
+apiVersion: v1
+kind: ServiceAccount
+metadata: { name: sa, namespace: openshift }`;
+      expect(ids(sa)).toContain('object-in-platform-namespace');
+      expect(lvl(sa)).toBe('privileged');
+    });
+  });
+
+  describe('platform-owned role names, aggregation content, broad groups (final review)', () => {
+    const OWN_NS = 'apiVersion: v1\nkind: Namespace\nmetadata: { name: oct-x }\n---\n';
+    const SA = '[{ kind: ServiceAccount, name: sa, namespace: oct-x }]';
+    const cr = (name: string, rules: string, labels = '') => `
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: { name: "${name}"${labels ? `, labels: { ${labels} }` : ''} }
+rules: ${rules}`;
+    const rb = (ns: string, kind: string, name: string, subjects = SA) => `
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: { name: rb, namespace: ${ns} }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ${kind}, name: "${name}" }
+subjects: ${subjects}`;
+    const HARMLESS = `[{ apiGroups: [""], resources: [configmaps], verbs: [get] }]`;
+    const p = (y: string) => deriveProfile(y);
+
+    it.each(['admin', 'edit', 'cluster-admin', 'system:openshift:scc:privileged', 'system:controller:foo'])(
+      'a bundle that redefines ClusterRole %s is rated as the real role, not by its own rules',
+      (name) => {
+        const y = `${OWN_NS}${cr(name, HARMLESS)}\n---${rb('openshift-config', 'ClusterRole', name)}`;
+        expect(p(y).findings.map((f) => f.id)).toContain('rbac-redefines-builtin-role');
+        expect(p(y).level).toBe('privileged');
+      },
+    );
+
+    it('a Role named system:* is flagged too', () => {
+      const y = `${OWN_NS}apiVersion: rbac.authorization.k8s.io/v1\nkind: Role\nmetadata: { name: "system:leader-locking", namespace: oct-x }\nrules: ${HARMLESS}`;
+      expect(p(y).findings.map((f) => f.id)).toContain('rbac-redefines-builtin-role');
+      expect(p(y).level).toBe('privileged');
+    });
+
+    it('rules aggregated into the built-in roles are judged by content', () => {
+      const label = (to: string) => `rbac.authorization.k8s.io/aggregate-to-${to}: "true"`;
+      const bound = (rules: string, to: string) => `${OWN_NS}${cr('agg', rules, label(to))}\n---${rb('oct-x', 'ClusterRole', 'agg')}`;
+      for (const to of ['view', 'edit', 'admin', 'cluster-reader']) {
+        const secrets = p(bound(`[{ apiGroups: [""], resources: [secrets], verbs: [get] }]`, to));
+        expect(secrets.findings.find((f) => f.id === 'rbac-aggregates-into-builtin')?.level).toBe('privileged');
+        expect(secrets.level).toBe('privileged');
+        const exec = p(bound(`[{ apiGroups: [""], resources: [pods/exec], verbs: [get] }]`, to));
+        expect(exec.findings.find((f) => f.id === 'rbac-aggregates-into-builtin')?.level).toBe('privileged');
+      }
+      expect(p(bound(`[{ apiGroups: [example.io], resources: [widgets], verbs: [get, list] }]`, 'view')).findings.find((f) => f.id === 'rbac-aggregates-into-builtin')?.level).toBe('cluster-read');
+    });
+
+    it('keys the platform-namespace write finding by kind, namespace and name', () => {
+      const write = `[{ apiGroups: [""], resources: [configmaps], verbs: [update] }]`;
+      const role = (ns: string) => `apiVersion: rbac.authorization.k8s.io/v1\nkind: Role\nmetadata: { name: r, namespace: ${ns} }\nrules: ${write}\n---\n`;
+      const y = `${OWN_NS}${role('openshift-config')}${role('openshift-storage')}${cr('crole', write)}\n---${rb('openshift-monitoring', 'ClusterRole', 'crole')}`;
+      expect(findingKeys(p(y)).filter((k) => k.startsWith('rbac-platform-namespace-write'))).toEqual([
+        'rbac-platform-namespace-write ClusterRole/openshift-monitoring/crole',
+        'rbac-platform-namespace-write Role/openshift-config/r',
+        'rbac-platform-namespace-write Role/openshift-storage/r',
+      ]);
+    });
+
+    it.each([
+      ['system:authenticated', 'read-only', `[{ apiGroups: [""], resources: [configmaps], resourceNames: [policy], verbs: [get] }]`, 'cluster-read'],
+      ['system:serviceaccounts', 'writes', `[{ apiGroups: [""], resources: [configmaps], verbs: [update] }]`, 'privileged'],
+      ['system:unauthenticated', 'read-only', `[{ apiGroups: [""], resources: [configmaps], verbs: [get] }]`, 'cluster-read'],
+    ])('a binding to %s (%s) is flagged in any namespace', (group, _what, rules, level) => {
+      const subjects = `[{ kind: Group, apiGroup: rbac.authorization.k8s.io, name: "${group}" }]`;
+      const y = `${OWN_NS}apiVersion: rbac.authorization.k8s.io/v1\nkind: Role\nmetadata: { name: r, namespace: oct-x }\nrules: ${rules}\n---${rb('oct-x', 'Role', 'r', subjects)}`;
+      const f = p(y).findings.find((x) => x.id === 'rbac-binds-broad-group');
+      expect(f?.severity).toBe('high');
+      expect(f?.level).toBe(level);
+    });
+
+    it('a cluster-wide binding of a broad group to edit is privileged', () => {
+      const y = `apiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRoleBinding\nmetadata: { name: everyone }\nroleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: edit }\nsubjects: [{ kind: Group, apiGroup: rbac.authorization.k8s.io, name: "system:authenticated" }]`;
+      expect(p(y).findings.find((x) => x.id === 'rbac-binds-broad-group')?.level).toBe('privileged');
+    });
+
+    it('the kube-system extension-apiserver-authentication-reader binding is cluster-read, not privileged', () => {
+      const y = `${OWN_NS}${rb('kube-system', 'Role', 'extension-apiserver-authentication-reader')}`;
+      expect(p(y).findings.find((f) => f.id === 'rbac-binds-external-role')?.level).toBe('cluster-read');
+      expect(p(y).level).toBe('cluster-read');
+      // Any other unknown Role there stays privileged.
+      expect(p(`${OWN_NS}${rb('kube-system', 'Role', 'something-else')}`).level).toBe('privileged');
+    });
+  });
+
   it('flags namespaces that skip pod security', () => {
     const y = `
 apiVersion: v1
@@ -370,5 +525,34 @@ metadata: { name: community-tools-policy, namespace: ${ns} }`;
   it('only the explicit option lets the storefront own its namespace', () => {
     expect(deriveProfile(withNs('oct-storefront'), { ownsStorefrontNamespace: true }).level).toBe('plugin');
     expect(deriveProfile(withNs('openshift-config'), { ownsStorefrontNamespace: true }).level).toBe('privileged');
+  });
+
+  // A bundle that "creates" an existing team namespace and binds admin there.
+  const TEAM = `
+apiVersion: v1
+kind: Namespace
+metadata: { name: team-a }
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: { name: sa, namespace: team-a }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: { name: sa-admin, namespace: team-a }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: admin }
+subjects: [{ kind: ServiceAccount, name: sa, namespace: team-a }]
+`;
+  it('a Namespace document is the bundle\'s own unless the preflight found it existing and foreign', () => {
+    expect(deriveProfile(TEAM).level).toBe('namespaced');
+    const foreign = deriveProfile(TEAM, { foreignNamespaces: ['team-a'] });
+    expect(foreign.level).toBe('cluster-write');
+    expect(foreign.findings.map((f) => f.id)).toEqual(
+      expect.arrayContaining(['rbac-binds-builtin-admin', 'object-outside-own-namespace']),
+    );
+  });
+  it('foreign namespaces only affect the namespaces listed', () => {
+    expect(deriveProfile(TEAM, { foreignNamespaces: ['team-b'] }).level).toBe('namespaced');
+    expect(deriveProfile(withNs('oct-storefront'), { ownsStorefrontNamespace: true, foreignNamespaces: [] }).level).toBe('plugin');
   });
 });

@@ -193,10 +193,13 @@ export const ValidatingAdmissionPolicyBindingModel: K8sModel = {
   namespaced: false,
 };
 
+/**
+ * The kinds a bundle may contain (Add/Update applies only these). The cluster
+ * Console config is not one: setPluginEnabled uses ConsoleOperatorModel directly.
+ */
 export const KIND_MODELS: Record<string, K8sModel> = {
   ConfigMap: ConfigMapModel,
   Namespace: NamespaceModel,
-  Console: ConsoleOperatorModel,
   ConsolePlugin: ConsolePluginModel,
   Deployment: DeploymentModel,
   Service: ServiceModel,

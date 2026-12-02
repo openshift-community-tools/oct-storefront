@@ -8,7 +8,6 @@ import {
   EXTERNAL_CONFIGMAP,
   PLUGIN_ID,
   STOREFRONT_NS,
-  STOREFRONT_VERSION,
     SyncStatus,
   ToolCategory,
   ToolVersion,
@@ -25,6 +24,7 @@ import {
   AddExtensionOpts,
   AddExtensionResult,
   bundledCommunityTools,
+  countsAsInstalled,
   loadPolicy,
   peekDeployYaml,
   PolicyState,
@@ -45,10 +45,14 @@ import {
   statsFor,
   statsFromCache,
   syncFromCache,
-  toolsFromCache,
   ownsStorefrontNamespace,
+  cacheReadError,
+  storefrontTileVersion,
+  storefrontVersionOf,
+  visibleCommunityTools,
 } from '../../utils/catalog-actions';
 import { deriveProfile, SecurityLevel } from '../../utils/security-profile';
+import { catalogClash, saveBeforeEnable, splitExternal } from '../../utils/external-tools';
 
 type ConfigMapKind = K8sResourceCommon & { data?: Record<string, string> };
 type ConsoleKind = K8sResourceCommon & { spec?: { plugins?: string[] } };
@@ -97,7 +101,7 @@ async function sha256(input: string): Promise<string> {
 }
 
 export function useCatalog(category: ToolCategory) {
-  const [cacheCm] = useK8sWatchResource<ConfigMapKind>({
+  const [cacheCm, , cacheLoadError] = useK8sWatchResource<ConfigMapKind>({
     groupVersionKind: { version: 'v1', kind: 'ConfigMap' },
     name: CACHE_CONFIGMAP,
     namespace: STOREFRONT_NS,
@@ -107,10 +111,18 @@ export function useCatalog(category: ToolCategory) {
     name: EXTERNAL_CONFIGMAP,
     namespace: STOREFRONT_NS,
   });
-  const [consoleCr] = useK8sWatchResource<ConsoleKind>({
+  const [consoleCr, , consoleLoadError] = useK8sWatchResource<ConsoleKind>({
     groupVersionKind: { group: 'operator.openshift.io', version: 'v1', kind: 'Console' },
     name: 'cluster',
   });
+  // The deployed storefront version (its image tag) is what the cluster runs, whatever
+  // installed.json says (an oc apply upgrade doesn't update the record).
+  const [storefrontDeployment] = useK8sWatchResource<K8sResourceCommon>({
+    groupVersionKind: { group: 'apps', version: 'v1', kind: 'Deployment' },
+    name: PLUGIN_ID,
+    namespace: STOREFRONT_NS,
+  });
+  const deployedStorefrontVersion = storefrontVersionOf(storefrontDeployment)?.version;
   const [plugins] = useK8sWatchResource<PluginKind[]>({
     groupVersionKind: { group: 'console.openshift.io', version: 'v1', kind: 'ConsolePlugin' },
     isList: true,
@@ -178,16 +190,31 @@ export function useCatalog(category: ToolCategory) {
   const installedMap = useMemo(() => installedFromCache(cacheCm), [cacheCm]);
   const preferPublic = Boolean(sync.ok && sync.source === 'public');
 
+  // The cache's catalog, as the tiles show it. A corrupt cache falls back to the bundled
+  // catalog with a warning; publicCatalog: off hides tools that came only from the public catalog.
+  const publicCatalog = policyState?.policy.publicCatalog;
+  const community = useMemo(() => {
+    const warnings: string[] = [];
+    return { tools: visibleCommunityTools(cacheCm, publicCatalog, warnings), warning: warnings.join(' ') };
+  }, [cacheCm, publicCatalog]);
+
+  // An external tool never replaces a catalog tool (same id or console plugin): it is
+  // skipped and named in a warning. The bundled list counts even if a sync dropped a tool.
+  // A corrupt tools.yaml shows no external tools, with a warning.
+  const catalogTools = useMemo(() => [...community.tools, ...bundledCommunityTools()], [community]);
+  const externalSplit = useMemo(() => {
+    const externalWarnings: string[] = [];
+    const split = splitExternal(externalToolsFromCache(externalCm, externalWarnings), catalogTools);
+    return { ...split, cacheWarning: externalWarnings.join(' ') };
+  }, [externalCm, catalogTools]);
+
   // Versions read from running Deployments for installs without an
   // installed.json record (see detectInstalledVersion).
   const [detected, setDetected] = useState<Record<string, string>>({});
   useEffect(() => {
     let cancelled = false;
     const list = Array.isArray(plugins) ? plugins : [];
-    const tools = [
-      ...(cacheCm ? toolsFromCache(cacheCm) : bundledCommunityTools()),
-      ...externalToolsFromCache(externalCm),
-    ];
+    const tools = [...community.tools, ...externalSplit.tools];
     (async () => {
       const found: Record<string, string> = {};
       for (const t of tools) {
@@ -204,17 +231,14 @@ export function useCatalog(category: ToolCategory) {
     return () => {
       cancelled = true;
     };
-  }, [plugins, cacheCm, externalCm, installedMap]);
+  }, [plugins, community, externalSplit, installedMap]);
 
-  const items = useMemo(() => {
-    const community = cacheCm ? toolsFromCache(cacheCm) : bundledCommunityTools();
-    const external = externalToolsFromCache(externalCm);
+  const { items, cacheWarning } = useMemo(() => {
+    const cacheWarnings = [community.warning, externalSplit.cacheWarning].filter(Boolean);
+    const external = externalSplit.tools;
     const bundledIds = new Set(bundledCommunityTools().map((t) => t.metadata.name));
     const merged = new Map<string, CommunityTool>();
-    // publicCatalog: off hides tools that came only from the public catalog, even if
-    // an earlier sync left them in the cache.
-    const publicOff = policyState?.policy.publicCatalog === 'off';
-    for (const t of community) if (!(publicOff && !bundledIds.has(t.metadata.name))) merged.set(t.metadata.name, t);
+    for (const t of community.tools) merged.set(t.metadata.name, t);
     for (const t of external) merged.set(t.metadata.name, t);
 
     const q = query.trim().toLowerCase();
@@ -232,11 +256,9 @@ export function useCatalog(category: ToolCategory) {
         const plugin = t.spec.consolePlugin;
         const enabled = enabledPlugins.includes(plugin);
         const installedVersion =
-          installedMap[t.metadata.name]?.version ||
-          (t.metadata.name === PLUGIN_ID && (enabled || pluginNames.has(plugin))
-            ? STOREFRONT_VERSION
-            : undefined) ||
-          (enabled || pluginNames.has(plugin) ? detected[t.metadata.name] : undefined);
+          t.metadata.name === PLUGIN_ID && (enabled || pluginNames.has(plugin))
+            ? storefrontTileVersion(deployedStorefrontVersion, installedMap[PLUGIN_ID]?.version)
+            : installedMap[t.metadata.name]?.version || (enabled || pluginNames.has(plugin) ? detected[t.metadata.name] : undefined);
         const newer = pickAvailableUpdate(t.spec, installedVersion, clusterVersion);
         const blocked = newer ? installBlocker(t, newer) : '';
         const picked = pickToolVersion(t.spec, clusterVersion);
@@ -246,6 +268,7 @@ export function useCatalog(category: ToolCategory) {
           stats: statsFor(t.metadata.name, stats),
           installed: enabled || pluginNames.has(plugin),
           enabled,
+          enabledUnknown: Boolean(consoleLoadError) && !enabled,
           installedVersion,
           updateAvailable: blocked ? undefined : newer,
           updateBlocked: blocked && newer?.version ? { version: newer.version, reason: blocked } : undefined,
@@ -264,10 +287,10 @@ export function useCatalog(category: ToolCategory) {
       }
       return a.tool.spec.displayName.localeCompare(b.tool.spec.displayName);
     });
-    return list;
+    return { items: list, cacheWarning: cacheWarnings.join(' ') };
   }, [
-    cacheCm,
-    externalCm,
+    community,
+    externalSplit,
     category,
     query,
     versionFilter,
@@ -279,7 +302,8 @@ export function useCatalog(category: ToolCategory) {
     installedMap,
     detected,
     clusterVersion,
-    policyState,
+    consoleLoadError,
+    deployedStorefrontVersion,
   ]);
 
   const run = useCallback(async (id: string, fn: () => Promise<unknown>, okMessage: string) => {
@@ -305,6 +329,7 @@ export function useCatalog(category: ToolCategory) {
    * Every install goes through here: resolve and evaluate first, then either apply
    * straight away (plugin-only tools under the default policy: today's one click)
    * or open the review screen and apply only after the user confirms.
+   * Returns the error when the install couldn't be prepared (also set as `error`).
    */
   const gated = useCallback(
     async (
@@ -314,7 +339,7 @@ export function useCatalog(category: ToolCategory) {
       action: 'add' | 'update',
       apply: (prep: PreparedInstall) => Promise<AddExtensionResult>,
       okMessage: string,
-    ) => {
+    ): Promise<string | undefined> => {
       setBusyId(id);
       setError(null);
       setNotice(null);
@@ -323,9 +348,10 @@ export function useCatalog(category: ToolCategory) {
       try {
         prep = await prepareInstall(tool, version, clusterVersion, action);
       } catch (e) {
-        setError(e instanceof Error ? e.message : String(e));
+        const message = e instanceof Error ? e.message : String(e);
+        setError(message);
         setBusyId(null);
-        return;
+        return message;
       }
       const go = () =>
         run(
@@ -340,7 +366,7 @@ export function useCatalog(category: ToolCategory) {
         );
       if (!prep.decision.review && prep.decision.outcome !== 'block' && prep.problems.length === 0) {
         await go();
-        return;
+        return undefined;
       }
       setBusyId(null);
       setReview({
@@ -350,6 +376,7 @@ export function useCatalog(category: ToolCategory) {
           void go();
         },
       });
+      return undefined;
     },
     [run, clusterVersion],
   );
@@ -395,7 +422,9 @@ export function useCatalog(category: ToolCategory) {
       run(
         item.id,
         () => removeExtension(item.tool),
-        `Removed ${item.tool.spec.displayName} from the console (Deployment left in place).`,
+        `Removed ${item.tool.spec.displayName} from the console: only its plugin was disabled. ` +
+          'Its Deployments, permissions (ServiceAccounts, roles and bindings) and Routes are still on the cluster, and its backends keep running. ' +
+          `To remove them, delete the tool's namespace and its cluster-wide roles and bindings (newer installs label them communitytools.io/extension=${item.id}).`,
       ),
     [run],
   );
@@ -422,43 +451,67 @@ export function useCatalog(category: ToolCategory) {
     }
   }, [policyState]);
 
+  /**
+   * Throws when the tool can't be added, so the modal stays open with the error and the
+   * pasted YAML. Resolves once the install has run or the review screen is open.
+   */
   const addExternal = useCallback(
     async (tool: CommunityTool) => {
       setError(null);
-      try {
-        const picked = pickToolVersion(tool.spec, clusterVersion);
-        if (picked.status === 'unsupported' || picked.status === 'pinned-incompatible') {
-          throw new Error(
-            `No compatible spec.versions entry for OpenShift ${picked.clusterMinor}. Available: ${picked.available.join(', ') || 'none'}.`,
-          );
-        }
-        if (picked.status === 'choose') {
-          throw new Error(
-            'Cluster OpenShift version is unknown. Provide a single spec.versions entry (or pinVersion) matching this cluster.',
-          );
-        }
-        // Saved to the external catalog only once the user confirms the install.
-        await gated(
-          tool.metadata.name,
-          tool,
-          picked.version,
-          'add',
-          async (prep) => {
-            await saveExternalTool(tool);
-            return addExtension(tool, picked.version, clusterVersion, {
+      const clash = catalogClash(tool, catalogTools);
+      if (clash) throw new Error(clash);
+      const picked = pickToolVersion(tool.spec, clusterVersion);
+      if (picked.status === 'unsupported' || picked.status === 'pinned-incompatible') {
+        throw new Error(
+          `No compatible spec.versions entry for OpenShift ${picked.clusterMinor}. Available: ${picked.available.join(', ') || 'none'}.`,
+        );
+      }
+      if (picked.status === 'choose') {
+        throw new Error(
+          'Cluster OpenShift version is unknown. Provide a single spec.versions entry (or pinVersion) matching this cluster.',
+        );
+      }
+      // Already installed: an update, so the review compares RBAC with the cluster. A
+      // same-named ConsolePlugin this tool didn't install doesn't count (the preflight refuses it).
+      const livePlugin = (Array.isArray(plugins) ? plugins : []).find((p) => p.metadata?.name === tool.spec.consolePlugin);
+      const action = countsAsInstalled(tool, livePlugin, installedMap) ? 'update' : 'add';
+      let installError: string | undefined;
+      const prepError = await gated(
+        tool.metadata.name,
+        tool,
+        picked.version,
+        action,
+        async (prep) => {
+          try {
+            // Saved to the external catalog only after the apply succeeds, before the plugin is enabled.
+            return await addExtension(tool, picked.version, clusterVersion, {
               storageClassName: tool.spec.storageClassName,
               reviewedYaml: prep.yaml,
-              action: 'add',
+              action,
               policy: telemetryPolicy(prep),
+              // "Already enabled" only for an update of a tool whose plugin is on.
+              beforeEnable: saveBeforeEnable(
+                tool.spec.displayName,
+                () => saveExternalTool(tool),
+                action === 'update' && enabledPlugins.includes(tool.spec.consolePlugin),
+              ),
             });
-          },
-          `Added external extension ${tool.spec.displayName}.`,
-        );
-      } catch (e) {
-        setError(e instanceof Error ? e.message : String(e));
+          } catch (e) {
+            installError = e instanceof Error ? e.message : String(e);
+            throw e;
+          }
+        },
+        `${action === 'update' ? 'Updated' : 'Added'} external extension ${tool.spec.displayName}.`,
+      );
+      // Preparing failed, or the install ran straight away (no review) and failed:
+      // show it in the modal instead of behind it.
+      const failure = prepError || installError;
+      if (failure) {
+        setError(null);
+        throw new Error(failure);
       }
     },
-    [clusterVersion, gated],
+    [catalogTools, clusterVersion, plugins, installedMap, enabledPlugins, gated],
   );
 
   /** Check the public catalog now instead of waiting for the hourly sync. */
@@ -491,7 +544,7 @@ export function useCatalog(category: ToolCategory) {
     busyId,
     error,
     notice,
-    warning,
+    warning: [cacheWarning, warning, externalSplit.warning].filter(Boolean).join(' ') || null,
     add,
     enable,
     update,
@@ -502,5 +555,7 @@ export function useCatalog(category: ToolCategory) {
     review,
     cancelReview,
     policyState,
+    /** Why the catalog cache can't be read (for example no access), or ''. */
+    cacheError: cacheReadError(cacheLoadError),
   };
 }
