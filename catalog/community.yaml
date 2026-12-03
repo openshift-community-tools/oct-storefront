@@ -634,6 +634,22 @@ spec:
         - { apiGroups: [ocs.openshift.io], resources: [storageclusters], verbs: [list], why: "openshift-storage only: detect ODF." }
     secrets: { access: namespaced, why: "Ceph credentials for RADOS benchmarks, by name, in openshift-storage only; the review rates that as privileged because it is a platform namespace." }
   versions:
+    - version: "0.2.1"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-storage-bench:0.2.1-ocp4.21
+      gitRef: v0.2.1
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storage-bench/e970ad6d81261272a10893b3ceb968b95c02e302/deploy/bundle.yaml
+      deploySHA256: "3fa4d343a49625a6cc2eb202a24ad581e2746784b56a9a55dbe4201edf4d2a96"
+      minStorefront: "1.7.0"
+    - version: "0.2.1"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-storage-bench:0.2.1-ocp4.22
+      gitRef: v0.2.1
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storage-bench/e970ad6d81261272a10893b3ceb968b95c02e302/deploy/bundle.yaml
+      deploySHA256: "3fa4d343a49625a6cc2eb202a24ad581e2746784b56a9a55dbe4201edf4d2a96"
+      minStorefront: "1.7.0"
     - version: "0.2.0"
       channel: stable
       openshift: ["4.21"]
