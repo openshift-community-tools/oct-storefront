@@ -9,7 +9,7 @@ Every OCT repo must have **AGENTS.md** and **README.md**. Keep plugin ID, image 
 
 ## Storefront vs extension
 
-- Storefront (`oct-storefront`): catalog hubs only. Document `catalog/community.yaml` and `spec.versions[]` (semver × OpenShift).
+- Storefront (`oct-storefront`): catalog hubs only. Document `catalog/tools/<id>.yaml` (generated into `catalog/community.yaml`) and `spec.versions[]` (semver × OpenShift).
 - Extensions: tool routes only. Point catalog PRs at the storefront. Include the community disclaimer on pages.
 
 ## New extension checklist

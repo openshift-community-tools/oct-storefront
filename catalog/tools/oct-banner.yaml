@@ -1,0 +1,77 @@
+apiVersion: communitytools.io/v1alpha1
+kind: CommunityTool
+metadata:
+  name: oct-banner
+spec:
+  displayName: Banner
+  description: >-
+    Show and customize the OpenShift Console banner, logo, and branding.
+    Change text, colors, and console appearance. Uses ConsoleNotification.
+    Changes apply cluster-wide.
+  category: management
+  source: community
+  git: https://github.com/openshift-community-tools/oct-banner
+  consolePlugin: oct-banner
+  href: /community-tools/management/banner
+  # Bundled storefront SVG (src/assets/tiles/). Not a URL.
+  icon: tiles/oct-banner.svg
+  defaultChannel: stable
+  channels:
+    stable: {}
+    candidate: {}
+  validatedOn:
+    - "4.21"
+    - "4.22"
+  minOpenShift: "4.21"
+  security:
+    schema: 1
+    level: plugin
+    summary: Browser-only. Shows a cluster banner by creating a ConsoleNotification with your own permissions.
+    network: { ingress: console-only, networkPolicy: true }
+    privileged:
+      scc: []
+      hostAccess: []
+      runtimeCreates:
+        - { kind: ConsoleNotification, name: oct-banner, cleanup: Removed when you clear the banner., why: The banner itself (cluster-scoped; created with your permissions). }
+    secrets: { access: none }
+  versions:
+    - version: "1.2.0"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-banner:1.2.0-ocp4.21
+      gitRef: v1.2.0
+    - version: "1.2.0"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-banner:1.2.0-ocp4.22
+      gitRef: v1.2.0
+    - version: "1.1.1"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-banner:1.1.1-ocp4.21
+      gitRef: v1.1.1
+    - version: "1.1.1"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-banner:1.1.1-ocp4.22
+      gitRef: v1.1.1
+    - version: "1.1.0"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-banner:1.1.0-ocp4.21
+      gitRef: v1.1.0
+    - version: "1.1.0"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-banner:1.1.0-ocp4.22
+      gitRef: v1.1.0
+    - version: "1.0.0"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-banner:1.0.0-ocp4.21
+      gitRef: v1.0.0
+    - version: "1.0.0"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-banner:1.0.0-ocp4.22
+      gitRef: v1.0.0

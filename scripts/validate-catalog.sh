@@ -13,6 +13,9 @@
 #      deployYAML and deployURL (the public catalog carries only the URL)
 #   7. Storefront self rows: present for STOREFRONT_VERSION, and deployURL is
 #      deploy/upgrade.yaml at the row's own gitRef (never a branch such as main)
+#   8. community.yaml is what scripts/gen-catalog.py generates from catalog/tools/
+#   9. deploy/install.yaml's community-tools-cache ConfigMap carries no catalog copy
+#      (the storefront seeds it from its bundled catalog)
 #
 # Fails closed: a check that cannot run (bad YAML, missing Python module) stops the
 # script with a non-zero exit instead of reporting success. Catalog data reaches
@@ -25,6 +28,9 @@
 #   ./scripts/validate-catalog.sh --skip-registry  # offline, structural only
 #   ./scripts/validate-catalog.sh --skip-self-row-ref-check
 #       # warn instead of fail when a storefront row's deployURL is not at its gitRef
+#   ./scripts/validate-catalog.sh --skip-gen-check
+#       # don't compare community.yaml with catalog/tools/ (test fixtures that edit
+#       # community.yaml directly)
 
 set -euo pipefail
 
@@ -37,6 +43,7 @@ ACTIONS_TS="$REPO_DIR/src/utils/catalog-actions.ts"
 OCP_MINORS=("4.21" "4.22")
 SKIP_REGISTRY=false
 SELF_ROW_REF_CHECK=true
+GEN_CHECK=true
 ERRORS=0
 WARNINGS=0
 
@@ -44,6 +51,7 @@ for arg in "$@"; do
   case "$arg" in
     --skip-registry) SKIP_REGISTRY=true ;;
     --skip-self-row-ref-check) SELF_ROW_REF_CHECK=false ;;
+    --skip-gen-check) GEN_CHECK=false ;;
   esac
 done
 
@@ -72,6 +80,22 @@ if [[ ! -f "$CATALOG" ]]; then
   error "catalog/community.yaml not found at $CATALOG"
   exit 1
 fi
+
+# community.yaml is generated from catalog/tools/<id>.yaml; the checks below read it, so
+# a stale one would validate something other than the source.
+echo "── Generated catalog ──"
+if ! python3 -c 'import yaml' 2>/dev/null; then
+  red "python3 with PyYAML is required (pip install pyyaml); the catalog was NOT validated"
+  exit 2
+fi
+if ! $GEN_CHECK; then
+  warn "skipped: catalog/community.yaml vs catalog/tools/ (--skip-gen-check)"
+elif ! python3 "$SCRIPT_DIR/gen-catalog.py" --check; then
+  error "catalog/community.yaml is out of date with catalog/tools/ or a tool file is invalid (run scripts/gen-catalog.py)"
+else
+  green "catalog/community.yaml matches catalog/tools/"
+fi
+echo ""
 
 # Use python3 to parse multi-doc YAML and extract structured data into $ROWS
 python3 - "$CATALOG" > "$ROWS" <<'PY'
@@ -372,6 +396,20 @@ elif ! python3 "$SCRIPT_DIR/gen-upgrade-yaml.py" --check; then
   error "deploy/upgrade.yaml is out of date with deploy/install.yaml (run scripts/gen-upgrade-yaml.py)"
 else
   green "deploy/upgrade.yaml matches deploy/install.yaml"
+fi
+# A catalog in install.yaml goes stale and is put back on every re-apply; the storefront
+# seeds the cache from the catalog in its image (ensureCacheSeeded) instead.
+CACHE_KEYS=$(python3 - "$REPO_DIR/deploy/install.yaml" <<'PY'
+import sys, yaml
+for d in yaml.safe_load_all(open(sys.argv[1])):
+    if isinstance(d, dict) and d.get("kind") == "ConfigMap" and (d.get("metadata") or {}).get("name") == "community-tools-cache":
+        print(" ".join(sorted(set(d.get("data") or {}) & {"community.yaml", "sync.json", "bundled-version", "stats.json", "installed.json"})))
+PY
+)
+if [[ -n "$CACHE_KEYS" ]]; then
+  error "deploy/install.yaml's community-tools-cache ConfigMap sets $CACHE_KEYS: leave its data empty (the storefront seeds it from its bundled catalog)"
+else
+  green "deploy/install.yaml carries no catalog copy"
 fi
 UNSUPPORTED=$(python3 - "$UPGRADE_YAML" "$REPO_DIR/src/utils/k8s-models.ts" <<'PY'
 import re, sys, yaml

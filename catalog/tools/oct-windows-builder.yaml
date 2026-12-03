@@ -1,0 +1,278 @@
+apiVersion: communitytools.io/v1alpha1
+kind: CommunityTool
+metadata:
+  name: oct-windows-builder
+spec:
+  displayName: Windows Builder
+  description: >-
+    Build sysprepped Windows disks for OpenShift Virtualization. Creates CDI
+    DataVolumes from an ISO you provide (names match template DATA_SOURCE_NAME).
+    No Tekton. Community project, not officially supported by Red Hat.
+  category: compute
+  source: community
+  git: https://github.com/openshift-community-tools/oct-windows-builder
+  consolePlugin: oct-windows-builder
+  href: /community-tools/compute/windows-builder
+  # Bundled storefront SVG (src/assets/tiles/). Original paperclip assistant, not Microsoft Clippy art.
+  icon: tiles/oct-windows-builder.svg
+  defaultChannel: stable
+  channels:
+    stable: {}
+    candidate: {}
+  validatedOn:
+    - "4.21"
+    - "4.22"
+  minOpenShift: "4.21"
+  security:
+    schema: 1
+    level: privileged
+    summary: Builds sysprepped Windows golden disks for OpenShift Virtualization from an ISO you provide and points the matching Template at the result. The builder works only in its own namespace, the golden-image namespace (openshift-virtualization-os-images) and the Template namespace (openshift), and checks every request with the caller's own permissions.
+    backend:
+      services: [windows-builder]
+      auth: ssar
+      authModeDefault: enforce
+      publicPaths: []
+    network: { ingress: console-only, networkPolicy: true, routes: [], egress: [] }
+    rbac:
+      rules:
+        - { apiGroups: [cdi.kubevirt.io], resources: [datavolumes, datavolumes/source], verbs: [get, create, patch, delete], why: "Its own namespace: import the ISO and create the install disk (patch: the ISO's El Torito annotation; create on datavolumes/source: CDI's check when the install disk is cloned to the golden image). openshift-virtualization-os-images: replace the golden DataVolume (get, create, delete)." }
+        - { apiGroups: [cdi.kubevirt.io], resources: [datasources], verbs: [get, create, update], why: "openshift-virtualization-os-images only: create or update the DataSource that Windows Templates point at. Rated privileged because it is a write in a platform namespace." }
+        - { apiGroups: [kubevirt.io], resources: [virtualmachines, virtualmachineinstances], verbs: [get, create, delete], why: "Its own namespace: the temporary VM that installs and sysprepps Windows." }
+        - { apiGroups: [template.openshift.io], resources: [templates], verbs: [get, create, update], why: "openshift only: point an existing Windows Template at the golden disk, or create a custom one. Rated privileged because it is a write in a platform namespace." }
+        - { apiGroups: [""], resources: [configmaps], verbs: [get, list, create, update, delete], why: "Cluster-wide: get and list only OpenShift Virtualization's virtio-win ConfigMap, by name (its namespace differs between distributions). Its own namespace: build records, and removing the Autounattend ConfigMaps earlier versions kept." }
+        - { apiGroups: [""], resources: [secrets], verbs: [create, delete], why: "Its own namespace: the Autounattend (it can hold passwords) while a build runs. The builder never reads Secrets back." }
+        - { apiGroups: [""], resources: [persistentvolumeclaims], verbs: [get, delete], why: "Its own namespace: the PVCs behind the ISO import and install disk (size on resume, cleanup)." }
+        - { apiGroups: [batch], resources: [jobs], verbs: [get, create, delete], why: "Its own namespace: the Job that patches the ISO for unattended EFI boot." }
+        - { apiGroups: [""], resources: [pods, pods/log], verbs: [get, list], why: "Its own namespace: its own pod (its image, for the Job), and the logs of the install VM's pod (progress) and the Job's pod (errors)." }
+    secrets: { access: namespaced, why: "Creates and deletes the Autounattend Secret in its own namespace; never reads Secrets." }
+  versions:
+    - version: "1.0.0"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-windows-builder:1.0.0-ocp4.21
+      gitRef: v1.0.0
+    - version: "1.0.0"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-windows-builder:1.0.0-ocp4.22
+      gitRef: v1.0.0
+    - version: "1.0.1"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-windows-builder:1.0.1-ocp4.21
+      gitRef: v1.0.1
+    - version: "1.0.1"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-windows-builder:1.0.1-ocp4.22
+      gitRef: v1.0.1
+    - version: "1.0.2"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-windows-builder:1.0.2-ocp4.21
+      gitRef: v1.0.2
+    - version: "1.0.2"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-windows-builder:1.0.2-ocp4.22
+      gitRef: v1.0.2
+    - version: "1.0.3"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-windows-builder:1.0.3-ocp4.21
+      gitRef: v1.0.3
+    - version: "1.0.3"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-windows-builder:1.0.3-ocp4.22
+      gitRef: v1.0.3
+    - version: "1.0.4"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-windows-builder:1.0.4-ocp4.21
+      gitRef: v1.0.4
+    - version: "1.0.4"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-windows-builder:1.0.4-ocp4.22
+      gitRef: v1.0.4
+    - version: "1.0.5"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-windows-builder:1.0.5-ocp4.21
+      gitRef: v1.0.5
+    - version: "1.0.5"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-windows-builder:1.0.5-ocp4.22
+      gitRef: v1.0.5
+    - version: "1.0.6"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-windows-builder:1.0.6-ocp4.21
+      gitRef: v1.0.6
+    - version: "1.0.6"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-windows-builder:1.0.6-ocp4.22
+      gitRef: v1.0.6
+    - version: "1.0.7"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-windows-builder:1.0.7-ocp4.21
+      gitRef: v1.0.7
+    - version: "1.0.7"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-windows-builder:1.0.7-ocp4.22
+      gitRef: v1.0.7
+    - version: "1.0.8"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-windows-builder:1.0.8-ocp4.21
+      gitRef: v1.0.8
+    - version: "1.0.8"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-windows-builder:1.0.8-ocp4.22
+      gitRef: v1.0.8
+    - version: "1.0.9"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-windows-builder:1.0.9-ocp4.21
+      gitRef: v1.0.9
+    - version: "1.0.9"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-windows-builder:1.0.9-ocp4.22
+      gitRef: v1.0.9
+    - version: "1.0.10"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-windows-builder:1.0.10-ocp4.21
+      gitRef: v1.0.10
+    - version: "1.0.10"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-windows-builder:1.0.10-ocp4.22
+      gitRef: v1.0.10
+    - version: "1.0.11"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-windows-builder:1.0.11-ocp4.21
+      gitRef: v1.0.11
+    - version: "1.0.11"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-windows-builder:1.0.11-ocp4.22
+      gitRef: v1.0.11
+    - version: "1.0.12"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-windows-builder:1.0.12-ocp4.21
+      gitRef: v1.0.12
+    - version: "1.0.12"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-windows-builder:1.0.12-ocp4.22
+      gitRef: v1.0.12
+    - version: "1.0.13"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-windows-builder:1.0.13-ocp4.21
+      gitRef: v1.0.13
+    - version: "1.0.13"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-windows-builder:1.0.13-ocp4.22
+      gitRef: v1.0.13
+    - version: "1.0.14"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-windows-builder:1.0.14-ocp4.21
+      gitRef: v1.0.14
+    - version: "1.0.14"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-windows-builder:1.0.14-ocp4.22
+      gitRef: v1.0.14
+    - version: "1.0.15"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-windows-builder:1.0.15-ocp4.21
+      gitRef: v1.0.15
+    - version: "1.0.15"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-windows-builder:1.0.15-ocp4.22
+      gitRef: v1.0.15
+    - version: "1.0.16"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-windows-builder:1.0.16-ocp4.21
+      gitRef: v1.0.16
+    - version: "1.0.16"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-windows-builder:1.0.16-ocp4.22
+      gitRef: v1.0.16
+    - version: "1.0.17"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-windows-builder:1.0.17-ocp4.21
+      gitRef: v1.0.17
+    - version: "1.0.17"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-windows-builder:1.0.17-ocp4.22
+      gitRef: v1.0.17
+    - version: "1.0.18"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-windows-builder:1.0.18-ocp4.21
+      gitRef: v1.0.18
+    - version: "1.0.18"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-windows-builder:1.0.18-ocp4.22
+      gitRef: v1.0.18
+    - version: "1.0.19"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-windows-builder:1.0.19-ocp4.21
+      gitRef: v1.0.19
+    - version: "1.0.19"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-windows-builder:1.0.19-ocp4.22
+      gitRef: v1.0.19
+    - version: "1.1.0"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-windows-builder:1.1.0-ocp4.21
+      gitRef: v1.1.0
+    - version: "1.1.0"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-windows-builder:1.1.0-ocp4.22
+      gitRef: v1.1.0
+    - version: "1.1.1"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-windows-builder:1.1.1-ocp4.21
+      gitRef: v1.1.1
+    - version: "1.1.1"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-windows-builder:1.1.1-ocp4.22
+      gitRef: v1.1.1
+    - version: "1.2.0"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-windows-builder:1.2.0-ocp4.21
+      gitRef: v1.2.0
+    - version: "1.2.0"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-windows-builder:1.2.0-ocp4.22
+      gitRef: v1.2.0

@@ -7,7 +7,7 @@
  * To add an icon for a new extension:
  * 1. Draw an original SVG (64×64, readable at ~40px) in `src/assets/tiles/oct-<name>.svg`.
  * 2. `register('oct-<name>', importedUrl)` below.
- * 3. Set `spec.icon: tiles/oct-<name>.svg` in `catalog/community.yaml` and `deploy/install.yaml`.
+ * 3. Set `spec.icon: tiles/oct-<name>.svg` in `catalog/tools/<id>.yaml` and run `scripts/gen-catalog.py`.
  */
 import { CommunityTool } from './catalog-types';
 import octBaremetal from '../assets/tiles/oct-baremetal.svg';

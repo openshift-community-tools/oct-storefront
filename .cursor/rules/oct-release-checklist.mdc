@@ -5,7 +5,7 @@ alwaysApply: true
 
 # OCT release checklist
 
-Existing rules describe the end-state; this rule tells you **when** and **in what order** to act. Follow it whenever you modify runtime code, bump a version, update `community.yaml`, or deploy to a cluster.
+Existing rules describe the end-state; this rule tells you **when** and **in what order** to act. Follow it whenever you modify runtime code, bump a version, update a `catalog/tools/<id>.yaml`, or deploy to a cluster.
 
 ## After any code change that affects runtime behavior
 
@@ -18,7 +18,7 @@ Existing rules describe the end-state; this rule tells you **when** and **in wha
    podman tag  quay.io/<org>/<plugin>:<semver>-ocp4.22 quay.io/<org>/<plugin>:<semver>-ocp4.21
    podman push quay.io/<org>/<plugin>:<semver>-ocp4.21
    ```
-3. Add or update `versions[]` rows in storefront `catalog/community.yaml` — **one row per OCP minor**, each with the correct combined image tag (`<semver>-ocp<minor>`). The 4.21 row must point at the `-ocp4.21` tag, not the `-ocp4.22` tag.
+3. Add or update `versions[]` rows in storefront `catalog/tools/<id>.yaml` and run `scripts/gen-catalog.py` (it regenerates `catalog/community.yaml`; never edit that by hand) — **one row per OCP minor**, each with the correct combined image tag (`<semver>-ocp<minor>`). The 4.21 row must point at the `-ocp4.21` tag, not the `-ocp4.22` tag.
 4. Update the image tag in `catalog/deploy/oct-<name>.yaml` if one exists.
 5. Do not `oc apply` or deploy unless asked.
 
@@ -62,7 +62,7 @@ Extensions with sidecars (discovery-service, benchmark-runner, windows-builder-b
 ## OCP minor completeness
 
 - Every `versions[]` row **must** have a sibling row for the other supported minor.
-- Both image tags must exist and be **public** before committing `community.yaml`.
+- Both image tags must exist and be **public** before committing the catalog rows.
 - The 4.21 row's `image` field must end in `-ocp4.21`; the 4.22 row in `-ocp4.22`.
 
 ## Storefront architecture (know what to restart)

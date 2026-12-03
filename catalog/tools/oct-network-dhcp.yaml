@@ -1,0 +1,127 @@
+apiVersion: communitytools.io/v1alpha1
+kind: CommunityTool
+metadata:
+  name: oct-network-dhcp
+spec:
+  displayName: Network DHCP
+  description: >-
+    Create dnsmasq-based DHCP servers attached to NAD VLAN networks.
+    Define IP pools, set gateway and DNS, and manage per-VM MAC reservations.
+    Supports both Linux bridge and OVN-based secondary networks.
+  category: network
+  source: community
+  git: https://github.com/openshift-community-tools/oct-network-dhcp
+  consolePlugin: oct-network-dhcp
+  href: /community-tools/network/dhcp
+  icon: tiles/oct-network-dhcp.svg
+  defaultChannel: stable
+  channels:
+    stable: {}
+  validatedOn:
+    - "4.21"
+    - "4.22"
+  minOpenShift: "4.21"
+  security:
+    schema: 1
+    level: plugin
+    summary: Browser-only plugin that deploys DHCP servers with your own permissions. Each server needs raw network access, so the plugin creates a dedicated SCC and grants it to the server's ServiceAccount.
+    network: { ingress: console-only }
+    privileged:
+      scc: []
+      hostAccess: []
+      runtimeCreates:
+        - { kind: SecurityContextConstraints, name: oct-dhcp-netraw, cleanup: Deleted with the last DHCP server., why: "dnsmasq runs as root with only NET_RAW, NET_BIND_SERVICE and NET_ADMIN, no privilege escalation, the default seccomp profile, no host network, not privileged. Labelled communitytools.io/extension: oct-network-dhcp, so the admission policy pack's SCC approval applies." }
+        - { kind: ClusterRole, name: oct-dhcp-netraw-use, cleanup: Deleted with the last DHCP server., why: Grants use of the oct-dhcp-netraw SCC. }
+        - { kind: RoleBinding, name: per DHCP server, cleanup: Deleted with the server., why: "Lets that server's ServiceAccount use the SCC, in the server's namespace only." }
+    secrets: { access: none }
+  versions:
+    - version: "1.0.0"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-network-dhcp:1.0.0-ocp4.21
+      gitRef: v1.0.0
+    - version: "1.0.0"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-network-dhcp:1.0.0-ocp4.22
+      gitRef: v1.0.0
+    - version: "1.0.1"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-network-dhcp:1.0.1-ocp4.21
+      gitRef: v1.0.1
+    - version: "1.0.1"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-network-dhcp:1.0.1-ocp4.22
+      gitRef: v1.0.1
+    - version: "1.0.2"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-network-dhcp:1.0.2-ocp4.21
+      gitRef: v1.0.2
+    - version: "1.0.2"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-network-dhcp:1.0.2-ocp4.22
+      gitRef: v1.0.2
+    - version: "1.0.3"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-network-dhcp:1.0.3-ocp4.21
+      gitRef: v1.0.3
+    - version: "1.0.3"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-network-dhcp:1.0.3-ocp4.22
+      gitRef: v1.0.3
+    - version: "1.0.4"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-network-dhcp:1.0.4-ocp4.21
+      gitRef: v1.0.4
+    - version: "1.0.4"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-network-dhcp:1.0.4-ocp4.22
+      gitRef: v1.0.4
+    - version: "1.0.5"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-network-dhcp:1.0.5-ocp4.21
+      gitRef: v1.0.5
+    - version: "1.0.5"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-network-dhcp:1.0.5-ocp4.22
+      gitRef: v1.0.5
+    - version: "1.0.6"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-network-dhcp:1.0.6-ocp4.21
+      gitRef: v1.0.6
+    - version: "1.0.6"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-network-dhcp:1.0.6-ocp4.22
+      gitRef: v1.0.6
+    - version: "1.1.0"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-network-dhcp:1.1.0-ocp4.21
+      gitRef: v1.1.0
+    - version: "1.1.0"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-network-dhcp:1.1.0-ocp4.22
+      gitRef: v1.1.0
+    - version: "1.2.0"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-network-dhcp:1.2.0-ocp4.21
+      gitRef: v1.2.0
+    - version: "1.2.0"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-network-dhcp:1.2.0-ocp4.22
+      gitRef: v1.2.0

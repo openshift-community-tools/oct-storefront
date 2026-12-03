@@ -97,9 +97,9 @@ Never auto-update. Never auto-migrate running clusters.
 
 ## Storefront install vs catalog YAML
 
-`oc apply` of storefront `deploy/install.yaml` refreshes ConfigMap `community-tools-cache` (**tiles**: names, versions, Banner, `spec.icon` keys). **Choose version** and **tile icons** live in the storefront **webpack plugin image**. They appear only when the Deployment **image tag** changes.
+`oc apply` of storefront `deploy/install.yaml` creates ConfigMap `community-tools-cache` empty; the storefront seeds the **tiles** (names, versions, Banner, `spec.icon` keys) from the catalog bundled in its image on the first hub load and refreshes them from the public catalog. **Choose version** and **tile icons** live in the storefront **webpack plugin image**. They appear only when the Deployment **image tag** changes.
 
-Keep `imagePullPolicy` IfNotPresent. Do not make Always the product default. **Any storefront UI change** (picker, icons, copy) bumps storefront semver and `install.yaml` to a **new combined tag** (e.g. `1.2.0-ocp4.22`), and publish the matching `-ocp4.21` tag too. Never ship plugin JS by retagging the only install tag. Customers who apply after a catalog-only commit see new tiles, not new storefront chrome.
+Keep `imagePullPolicy` IfNotPresent. Do not make Always the product default. **Any storefront UI change** (picker, icons, copy) bumps storefront semver and `install.yaml` to a **new combined tag** (e.g. `1.2.0-ocp4.22`), and publish the matching `-ocp4.21` tag too. Never ship plugin JS by retagging the only install tag. A catalog-only commit reaches clusters through the public catalog once seeded, not through apply, and never changes storefront chrome.
 
 ## Fields
 
@@ -210,7 +210,7 @@ A checklist for tools that predate the security framework. Do it in one PR per r
 
 ## Pre-ship validation
 
-Run `scripts/validate-catalog.sh` before every commit that touches `catalog/community.yaml` or `catalog/deploy/*.yaml`:
+Run `scripts/validate-catalog.sh` before every commit that touches `catalog/tools/*.yaml` (and so the generated `catalog/community.yaml`) or `catalog/deploy/*.yaml`:
 
 ```bash
 ./scripts/validate-catalog.sh              # full check (requires skopeo)
@@ -225,7 +225,7 @@ It checks: OCP minor completeness, tag suffix correctness, registry tag existenc
 2. AGENTS.md + README + SECURITY.md. Cursor rules: `oct-naming.mdc`, `oct-ocp-versions.mdc`, `oct-semver.mdc`, `oct-docs.mdc`, `oct-extension-add.mdc`, `oct-no-env-hardcoding.mdc`, `oct-release-checklist.mdc`, `oct-security.mdc` (`alwaysApply: true`).
 3. Tool routes only (no Community Tools four-hub nav). Community disclaimer.
 4. PatternFly major matches the OCP branch. No PatternFly CSS import.
-5. PR a tile into storefront `catalog/community.yaml` with `spec.versions[]` (`version`, `channel`, `openshift`, **public combined** `image` whose **tag exists**). Set `spec.href` to a `console-extensions.json` route. Add an original SVG at `src/assets/tiles/oct-<name>.svg`, register it in `src/utils/tile-icons.ts`, set `spec.icon: tiles/oct-<name>.svg` in `community.yaml` **and** `deploy/install.yaml`.
+5. PR a tile into the storefront as `catalog/tools/oct-<name>.yaml` (one CommunityTool; run `python3 scripts/gen-catalog.py` to regenerate `catalog/community.yaml` and commit both) with `spec.versions[]` (`version`, `channel`, `openshift`, **public combined** `image` whose **tag exists**). Set `spec.href` to a `console-extensions.json` route. Add an original SVG at `src/assets/tiles/oct-<name>.svg`, register it in `src/utils/tile-icons.ts`, set `spec.icon: tiles/oct-<name>.svg` in the tool's file.
 6. If the plugin needs more than Namespace/Deployment/Service/ConsolePlugin, add `catalog/deploy/oct-<name>.yaml` (complete volumes/RBAC/Services **and required PVCs**) and register it in `BUNDLED_DEPLOY`. Omit PVC `storageClassName` for the cluster default; Add can override.
 7. `yarn build` in the extension and the storefront. Run `scripts/validate-catalog.sh`. Do not treat storefront **Add** success as Ready — confirm the plugin Deployment is Running. Do not `oc apply` unless asked.
 8. If the extension has sidecars, add a "Companion images" section to `AGENTS.md` listing every image the deploy bundle references beyond the main plugin image. Follow `oct-release-checklist.mdc` for all version bumps.

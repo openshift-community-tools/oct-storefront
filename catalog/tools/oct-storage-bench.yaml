@@ -1,0 +1,93 @@
+apiVersion: communitytools.io/v1alpha1
+kind: CommunityTool
+metadata:
+  name: oct-storage-bench
+spec:
+  displayName: Storage Bench
+  description: >-
+    Benchmark storage performance with FIO-based workloads against any
+    storage backend. Includes RADOS tests for Ceph clusters. Compare
+    results over time. Community project, not officially supported by
+    Red Hat.
+  category: storage
+  source: community
+  git: https://github.com/openshift-community-tools/oct-storage-bench
+  consolePlugin: oct-storage-bench
+  href: /community-tools/storage/bench
+  icon: tiles/oct-storage-bench.svg
+  defaultChannel: stable
+  channels:
+    stable: {}
+    candidate: {}
+  validatedOn:
+    - "4.21"
+    - "4.22"
+  minOpenShift: "4.21"
+  security:
+    schema: 1
+    level: privileged
+    summary: Runs FIO and RADOS storage benchmarks as Jobs on the StorageClass or Ceph pool you choose, and shows the results. FIO runs in its own namespace, RADOS in openshift-storage; every request is checked with the caller's own permissions.
+    backend:
+      services: [benchmark-runner]
+      auth: ssar
+      authModeDefault: enforce
+      publicPaths: []
+    network: { ingress: console-only, networkPolicy: true, routes: [], egress: [] }
+    rbac:
+      rules:
+        - { apiGroups: [batch], resources: [jobs], verbs: [get, create, delete], why: "Run benchmark Jobs and clean them up: FIO in its own namespace, RADOS in openshift-storage so the bench pods get the Ceph network (Multus). Rated privileged in openshift-storage, a platform namespace." }
+        - { apiGroups: [""], resources: [pods, pods/log], verbs: [get, list], why: "Read benchmark results from the Job pods' logs (list pods, get logs), and the Multus network of the Ceph pods in openshift-storage." }
+        - { apiGroups: [""], resources: [persistentvolumeclaims], verbs: [create, delete], why: "Its own namespace: test volumes on the StorageClass being measured." }
+        - { apiGroups: [storage.k8s.io], resources: [storageclasses], verbs: [list], why: "The only cluster-wide access: list StorageClasses to benchmark." }
+        - { apiGroups: [""], resources: [secrets], verbs: [get, create, delete], why: "openshift-storage only: get the Ceph connection details and admin keyring by name (rook-ceph-mon, rook-ceph-admin-keyring, rook-ceph-client.admin, rook-ceph-config); create the per-run Secret ceph-bench-config for the bench pod and delete it by name. It never reads the Secret it creates." }
+        - { apiGroups: [""], resources: [configmaps], verbs: [get, create, update, delete], why: "Its own namespace: saved results (sb-bench-results). openshift-storage: get the Ceph monitor endpoints (rook-ceph-mon-endpoints), and delete by name the ceph-bench-config ConfigMap versions up to 0.1.2 left behind." }
+        - { apiGroups: [ceph.rook.io], resources: [cephblockpools], verbs: [get, create, delete], why: "openshift-storage only: a temporary pool for RADOS benchmarks." }
+        - { apiGroups: [ocs.openshift.io], resources: [storageclusters], verbs: [list], why: "openshift-storage only: detect ODF." }
+    secrets: { access: namespaced, why: "Ceph credentials for RADOS benchmarks, by name, in openshift-storage only; the review rates that as privileged because it is a platform namespace." }
+  versions:
+    - version: "0.2.1"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-storage-bench:0.2.1-ocp4.21
+      gitRef: v0.2.1
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storage-bench/e970ad6d81261272a10893b3ceb968b95c02e302/deploy/bundle.yaml
+      deploySHA256: "3fa4d343a49625a6cc2eb202a24ad581e2746784b56a9a55dbe4201edf4d2a96"
+      minStorefront: "1.7.0"
+    - version: "0.2.1"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-storage-bench:0.2.1-ocp4.22
+      gitRef: v0.2.1
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storage-bench/e970ad6d81261272a10893b3ceb968b95c02e302/deploy/bundle.yaml
+      deploySHA256: "3fa4d343a49625a6cc2eb202a24ad581e2746784b56a9a55dbe4201edf4d2a96"
+      minStorefront: "1.7.0"
+    - version: "0.2.0"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-storage-bench:0.2.0-ocp4.21
+      gitRef: v0.2.0
+    - version: "0.2.0"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-storage-bench:0.2.0-ocp4.22
+      gitRef: v0.2.0
+    - version: "0.1.2"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-storage-bench:0.1.2-ocp4.21
+      gitRef: v0.1.2
+    - version: "0.1.2"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-storage-bench:0.1.2-ocp4.22
+      gitRef: v0.1.2
+    - version: "0.1.1"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-storage-bench:0.1.1-ocp4.21
+      gitRef: v0.1.1
+    - version: "0.1.1"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-storage-bench:0.1.1-ocp4.22
+      gitRef: v0.1.1

@@ -460,7 +460,7 @@ if (strictFailed && !asJson) {
   console.log('\nSTRICT MODE FAILED (the CI ratchet):');
   if (newCount) console.log('  x New findings. Fix them, or accept them deliberately: yarn security-check --update-baseline, and say why in the PR.');
   if (staleCount) console.log('  x Fixed findings are still in the baseline. Remove them: yarn security-check --update-baseline (check the diff only removes lines).');
-  if (declarationWarnings.length) console.log('  x A declaration does not match its bundle (see "Declaration warnings"). Fix spec.security in catalog/community.yaml.');
+  if (declarationWarnings.length) console.log('  x A declaration does not match its bundle (see "Declaration warnings"). Fix spec.security in catalog/tools/<id>.yaml and run scripts/gen-catalog.py.');
   if (remoteUnchecked.length) {
     console.log(
       "  x A catalog row installs from a deployURL CI cannot check (not this repository or a module-owned bundle, not at the row's tag, or\n" +

@@ -1,0 +1,123 @@
+apiVersion: communitytools.io/v1alpha1
+kind: CommunityTool
+metadata:
+  name: oct-baremetal
+spec:
+  displayName: Bare Metal Hosts
+  description: >-
+    Inventory Metal3 BareMetalHost nodes, register hosts from BMC Redfish, and
+    deploy golden images. Register and Deploy open from the inventory.
+  category: compute
+  source: community
+  git: https://github.com/openshift-community-tools/oct-baremetal
+  consolePlugin: oct-baremetal
+  href: /baremetal/nodes
+  # Bundled storefront SVG (src/assets/tiles/). Not a URL.
+  icon: tiles/oct-baremetal.svg
+  # Add checks Provisioning/provisioning-configuration spec.watchAllNamespaces
+  # and can patch true with the user's console credentials (recommended switch).
+  # Optional: spec.storageClassName pre-selects Add's StorageClass dropdown
+  # for PVC image-cache (100Gi). Omit to use the cluster default.
+  defaultChannel: stable
+  channels:
+    stable: {}
+    candidate: {}
+  validatedOn:
+    - "4.21"
+    - "4.22"
+  minOpenShift: "4.21"
+  security:
+    schema: 1
+    level: privileged
+    summary: Inventory for Metal3 BareMetalHosts. Registers hosts with the signed-in user's own credentials and serves golden images to Ironic from a cache; only the image files are published by a Route. Image exports are allowed only in the image namespaces.
+    backend:
+      services: [discovery-service]
+      auth: ssar
+      authModeDefault: audit
+      publicPaths: [/api/v1/image-cache/images/]
+    network:
+      ingress: route
+      networkPolicy: true
+      routes:
+        - { name: image-cache, paths: [/api/v1/image-cache/images/], why: "Ironic downloads golden images over plain HTTP without a user; only the image files are published, the API stays behind the console proxy." }
+      egress:
+        - { host: "BMC addresses entered in the register wizard", why: "Discovery reads hardware details from the BMC (Redfish); only users allowed to create BareMetalHosts in the target namespace can use it. Loopback, link-local (cloud metadata), the cluster's pod and service networks and the API server are refused." }
+    rbac:
+      rules:
+        - { apiGroups: [storage.k8s.io], resources: [storageclasses], verbs: [get, list], why: Pick a StorageClass for the temporary PVC restored from a golden-image snapshot. }
+        - { apiGroups: [snapshot.storage.k8s.io], resources: [volumesnapshotclasses, volumesnapshotcontents], verbs: [get], why: "Find the CSI driver of a golden image's snapshot (class) and the volume mode it was taken in (content), for the temporary PVC restored from it." }
+        - { apiGroups: [config.openshift.io], resources: [networks, infrastructures], resourceNames: [cluster], verbs: [get], why: "Discovery refuses BMC addresses in the cluster's pod and service networks and the API server's." }
+        - { apiGroups: [cdi.kubevirt.io], resources: [datasources], verbs: [get], why: "Image namespaces only (ClusterRole discovery-service-image-export, bound by a RoleBinding in each image namespace, see privileged.runtimeCreates): find the golden image to export." }
+        - { apiGroups: [snapshot.storage.k8s.io], resources: [volumesnapshots], verbs: [get], why: "Image namespaces only: find the snapshot behind a golden image." }
+        - { apiGroups: [""], resources: [persistentvolumeclaims], verbs: [get, list, create, delete], why: "Image namespaces only: temporary PVCs restored from snapshots, deleted after use and at startup. In its own namespace: read the image-cache PVC (get)." }
+        - { apiGroups: [export.kubevirt.io], resources: [virtualmachineexports], verbs: [get, list, create, delete], why: "Image namespaces only: export golden images into the image cache, and remove its own leftover exports at startup." }
+        - { apiGroups: [""], resources: [secrets], verbs: [get], why: "Image namespaces only: the token of the VM export it created (get only). ClusterRole discovery-service-image-export is not bound cluster-wide; the review rates it cluster-wide only because its RoleBinding is created at runtime." }
+        - { apiGroups: [""], resources: [events], verbs: [list], why: "Image namespaces only: report why a temporary PVC can't be provisioned (its ProvisioningFailed events)." }
+        - { apiGroups: [route.openshift.io], resources: [routes], resourceNames: [image-cache], verbs: [get], why: "Its own namespace: find the image-cache URL to give Ironic." }
+    privileged:
+      scc: []
+      hostAccess: []
+      runtimeCreates:
+        - { kind: RoleBinding, name: discovery-service-image-export, cleanup: "oc delete rolebinding discovery-service-image-export -n openshift-virtualization-os-images", why: "In each image namespace (IMAGE_NAMESPACES, default openshift-virtualization-os-images), on the first image prepare there, with the preparing user's own token: binds ClusterRole discovery-service-image-export to the discovery-service ServiceAccount. Not in the bundle because that namespace exists only with OpenShift Virtualization. Only someone who may grant those rules there (for example a cluster admin) can create it." }
+    secrets: { access: namespaced, why: "VM export tokens (get only), in the image namespaces only. BMC credentials are created by the signed-in user, not by this tool." }
+  versions:
+    - version: "0.1.1"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-baremetal:0.1.1-ocp4.21
+      gitRef: v0.1.1
+    - version: "0.1.1"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-baremetal:0.1.1-ocp4.22
+      gitRef: v0.1.1
+    - version: "0.1.2"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-baremetal:0.1.2-ocp4.21
+      gitRef: v0.1.2
+    - version: "0.1.2"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-baremetal:0.1.2-ocp4.22
+      gitRef: v0.1.2
+    - version: "0.2.0"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-baremetal:0.2.0-ocp4.21
+      gitRef: v0.2.0
+    - version: "0.2.0"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-baremetal:0.2.0-ocp4.22
+      gitRef: v0.2.0
+    - version: "0.2.1"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-baremetal:0.2.1-ocp4.21
+      gitRef: v0.2.1
+    - version: "0.2.1"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-baremetal:0.2.1-ocp4.22
+      gitRef: v0.2.1
+    - version: "0.2.2"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-baremetal:0.2.2-ocp4.21
+      gitRef: v0.2.2
+    - version: "0.2.2"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-baremetal:0.2.2-ocp4.22
+      gitRef: v0.2.2
+    - version: "0.3.0"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-baremetal:0.3.0-ocp4.21
+      gitRef: v0.3.0
+    - version: "0.3.0"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-baremetal:0.3.0-ocp4.22
+      gitRef: v0.3.0
