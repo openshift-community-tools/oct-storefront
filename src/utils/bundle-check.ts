@@ -29,11 +29,16 @@ function bundleDocs(yaml: string): BundleDoc[] {
   }
 }
 
-/** Semver of the plugin image in a deploy bundle. */
-export function bundleVersion(yaml: string, pluginName: string): string | undefined {
+/** The plugin image in a deploy bundle: the `plugin` (else first) container of the Deployment named after the plugin. */
+export function bundlePluginImage(yaml: string, pluginName: string): string {
   const dep = bundleDocs(yaml).find((d) => d.kind === 'Deployment' && d.metadata?.name === pluginName);
   const containers = dep?.spec?.template?.spec?.containers || [];
-  const image = (containers.find((c) => c.name === 'plugin') || containers[0])?.image || '';
+  return (containers.find((c) => c.name === 'plugin') || containers[0])?.image || '';
+}
+
+/** Semver of the plugin image in a deploy bundle. */
+export function bundleVersion(yaml: string, pluginName: string): string | undefined {
+  const image = bundlePluginImage(yaml, pluginName);
   return image ? semverFromImage(image) : undefined;
 }
 

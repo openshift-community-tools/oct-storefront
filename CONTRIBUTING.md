@@ -47,6 +47,43 @@ checklist in [docs/extension-standard.md](docs/extension-standard.md). In short:
   `src/assets/tiles/`, register it in `src/utils/tile-icons.ts` and set `spec.icon`.
 - Run `scripts/validate-catalog.sh` before opening the pull request.
 
+### Releasing a module with its own bundle
+
+Modules in the `openshift-community-tools` organization can release a version with
+companions (CRDs, backend Deployments, RBAC) without a storefront release: the module
+publishes one rendered bundle at its release, and its catalog rows point at it (details in
+[AGENTS.md](AGENTS.md), "Module-owned bundles"). After the release images for both minors
+are public, from the module's checkout:
+
+```bash
+<storefront>/scripts/render-module-bundle.sh --tool oct-<name> --version <x.y.z> \
+  deploy/namespace.yaml deploy/rbac.yaml deploy/deployment.yaml ...   # in apply order
+```
+
+It writes `deploy/bundle.yaml` with every container image pinned to `tag@sha256` and prints
+the file's sha256. It refuses images that are missing or not public, `-ocp4.21`/`-ocp4.22`
+tags that are different builds, a plugin image of another version, a `v<x.y.z>` tag on
+another commit and uncommitted manifests (`--preview` only warns about the last three, and
+marks its output as a preview, which CI refuses). It needs git, Python 3 with PyYAML and
+`skopeo`, and never pushes, commits or tags.
+
+Then:
+
+1. Commit `deploy/bundle.yaml` alone and run the same command again: it prints the two
+   catalog rows, whose `deployURL` is that commit.
+2. On a storefront branch, add the rows at the top of your tool's `versions` and run
+   `yarn security-check --strict --local-bundles` (it reads the bundle the script copied to
+   `.cache/oct-bundles/`). If it says the declaration needs a review, check `spec.security`
+   still describes the bundle and run `yarn security-check --mark-reviewed oct-<name>`.
+3. Tag `v<x.y.z>` on the bundle's commit and push the tag. Never move it, and never create a
+   branch with the same name.
+4. Open the storefront pull request with the rows. CI checks that the tag names the commit,
+   the file's sha256, the pinned images and that each row's image tag is the bundle's plugin
+   build, and runs the usual security checks. A published release never changes: fix a
+   mistake with a new version.
+
+Keep `catalog/deploy/oct-<name>.yaml` as it is: older versions still install from it.
+
 ## Changing the storefront
 
 Build your image and push it to a registry you own (public, or add a pull secret):

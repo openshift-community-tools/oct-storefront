@@ -15,7 +15,8 @@
     "check-repo": "bash scripts/check-repo.sh",
     "verify": "yarn ts-check && yarn check-i18n && yarn check-repo && yarn test && yarn build",
     "test": "vitest run",
-    "security-check": "tsx scripts/security-check.ts"
+    "security-check": "tsx scripts/security-check.ts",
+    "check-api": "tsx scripts/check-api.ts"
   },
   "devDependencies": {
     "@openshift-console/dynamic-plugin-sdk": "4.21.0",

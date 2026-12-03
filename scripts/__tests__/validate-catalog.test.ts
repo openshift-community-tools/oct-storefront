@@ -108,6 +108,58 @@ describe('validate-catalog.sh', () => {
     expect(skipped.code).toBe(0);
   });
 
+  describe('check 5 with module-owned rows (the bundled file stays frozen)', () => {
+    const sbRows = (extra: string) =>
+      ['4.21', '4.22']
+        .map(
+          (m) =>
+            `    - version: "9.9.9"\n      channel: stable\n      openshift: ["${m}"]\n` +
+            `      image: quay.io/openshift-community-tools/oct-storage-bench:9.9.9-ocp${m}\n      gitRef: v9.9.9\n${extra}`,
+        )
+        .join('');
+    const addSbRows = (extra: string) => (c: string) =>
+      c.replace(/(name: oct-storage-bench\n[\s\S]*?\n {2}versions:\n)/, `$1${sbRows(extra)}`);
+    const own =
+      `      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storage-bench/${'c'.repeat(40)}/deploy/bundle.yaml\n` +
+      `      deploySHA256: "${'a'.repeat(64)}"\n      minStorefront: "1.7.0"\n`;
+
+    it('accepts a newer row that brings its own bundle', () => {
+      const r = run(fixture(addSbRows(own)));
+      expect(r.out).toContain('OK:    oct-storage-bench: deploy plugin image matches the newest catalog row without its own manifest');
+      expect(r.out).toContain('All checks passed');
+      expect(r.code).toBe(0);
+    });
+
+    it('treats a blank deployYAML as no manifest, as the storefront does', () => {
+      const r = run(fixture(addSbRows('      deployYAML: "  "\n')));
+      expect(r.out).toContain('ERROR: oct-storage-bench: deploy=');
+      expect(r.code).toBe(1);
+    });
+
+    it('fails a row that sets both deployYAML and deployURL (the public catalog carries only the URL)', () => {
+      const r = run(fixture(addSbRows(`${own}      deployYAML: "apiVersion: v1"\n`)));
+      expect(r.out).toContain('ERROR: oct-storage-bench 9.9.9: sets both deployYAML and deployURL; set only one');
+      expect(r.code).toBe(1);
+    });
+
+    it('still fails a bundled file behind its newest row without a manifest', () => {
+      const r = run(fixture(addSbRows('')));
+      expect(r.out).toContain(
+        'ERROR: oct-storage-bench: deploy=quay.io/openshift-community-tools/oct-storage-bench:0.2.0-ocp4.22 vs catalog=quay.io/openshift-community-tools/oct-storage-bench:9.9.9-ocp4.22',
+      );
+      expect(r.code).toBe(1);
+    });
+  });
+
+  it('reads the kinds older storefronts cannot apply from KIND_SINCE when checking upgrade.yaml', () => {
+    const dir = fixture();
+    const upgrade = join(dir, 'deploy', 'upgrade.yaml');
+    writeFileSync(upgrade, `${readFileSync(upgrade, 'utf8')}---\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata: { name: x }\n`);
+    const r = run(dir);
+    expect(r.out).toContain('ERROR: deploy/upgrade.yaml has kinds older storefronts cannot apply when they update themselves: NetworkPolicy (storefront 1.6.0)');
+    expect(r.code).toBe(1);
+  });
+
   it('fails when a storefront row has a deployURL at a different tag', () => {
     const r = run(fixture((c) => c.replace(`gitRef: v1.6.2\n      deployURL: ${SF_RAW}v1.6.2/`, `gitRef: v1.6.2\n      deployURL: ${SF_RAW}v1.6.3/`)));
     expect(r.out).toMatch(/deployURL is not .*: 1\.6\.2 $/m);

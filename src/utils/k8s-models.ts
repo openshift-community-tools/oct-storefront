@@ -217,6 +217,16 @@ export const KIND_MODELS: Record<string, K8sModel> = {
   NetworkPolicy: NetworkPolicyModel,
 };
 
+/**
+ * The storefront release that first applies each kind newer than the original set. A
+ * catalog row whose manifest has one of these needs versions[].minStorefront at least
+ * that release, so older storefronts refuse it cleanly (scripts/security-check.ts).
+ * Add an entry with every new kind in KIND_MODELS.
+ */
+export const KIND_SINCE: Record<string, string> = {
+  NetworkPolicy: '1.6.0',
+};
+
 export function modelForKind(kind: string): K8sModel | undefined {
   return KIND_MODELS[kind];
 }

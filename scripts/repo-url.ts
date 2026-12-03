@@ -17,6 +17,8 @@ import { existsSync, readFileSync } from 'fs';
 import { join } from 'path';
 
 const REPO_RAW = /^https:\/\/raw\.githubusercontent\.com\/openshift-community-tools\/oct-storefront\/([^/]+)\/(.+)$/;
+/** The reason for a URL into another repository (security-check then tries it as a module-owned bundle). */
+export const NOT_THIS_REPO = 'not this repository';
 
 export type RepoFile = { ref: string; path: string; text: string };
 
@@ -43,7 +45,7 @@ export function readRepoURL(
   releasing: string,
 ): RepoFile | { reason: string } {
   const m = REPO_RAW.exec(url);
-  if (!m) return { reason: 'not this repository' };
+  if (!m) return { reason: NOT_THIS_REPO };
   const [, ref, path] = m;
   if (path.split('/').includes('..')) return { reason: 'path leaves the repository' };
   if (!row.gitRef || ref !== row.gitRef) return { reason: `URL ref ${ref} is not the row's gitRef ${row.gitRef || '(none)'}` };

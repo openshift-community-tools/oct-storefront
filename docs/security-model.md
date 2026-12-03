@@ -51,7 +51,7 @@ Besides the level, the profile lists findings, each with a stable id:
 
 ## CI: report and ratchet
 
-`yarn security-check` derives the profile of every bundle the storefront can install (`catalog/deploy/<tool>.yaml`, inline `deployYAML` on a catalog row or tool, and `deployURL`s that point into this repository, which are read from the local file; a `deployURL` anywhere else fails `--strict` because CI can't check what it serves) and compares the findings with [`catalog/security-baseline.json`](../catalog/security-baseline.json):
+`yarn security-check` derives the profile of every bundle the storefront can install (`catalog/deploy/<tool>.yaml`, inline `deployYAML` on a catalog row or tool, `deployURL`s that point into this repository, which are read from the local file, and module-owned bundles, which are fetched and checked against the row's `deploySHA256`; any other `deployURL` fails `--strict` because CI can't check what it serves) and compares the findings with [`catalog/security-baseline.json`](../catalog/security-baseline.json):
 
 - Findings already in the baseline are **tolerated**. They are the known issues of existing tools.
 - CI runs `yarn security-check --strict`, which **fails** on:
@@ -59,6 +59,7 @@ Besides the level, the profile lists findings, each with a stable id:
   - a **stale** baseline entry: a finding that was fixed, or whose bundle was removed, but is still listed. Remove it with `--update-baseline` and check that the diff only removes lines. This keeps the baseline shrinking: once something is fixed, it can't quietly come back;
   - a **declaration mismatch**: `spec.security.level` lower than the level the bundle derives, or a Route the declaration doesn't list. A tool without any declaration is only noted (declarations are optional);
   - a **hard rule** (below), which is never tolerated, not even when added to the baseline;
+  - a remote `deployURL` CI can't check: anything but this repository at the row's tag, or a module-owned bundle (the tool's own `openshift-community-tools` repository at the commit its `v<version>` tag names, pinned by `deploySHA256`; [AGENTS.md](../AGENTS.md) "Module-owned bundles"). A module bundle whose tag isn't pushed or can't be looked up, that can't be fetched, or an image it can't resolve without credentials, fails the same way;
   - **declaration drift**: a declared tool's bundle changed since its declaration was last reviewed. [`catalog/declaration-review.json`](../catalog/declaration-review.json) keeps a fingerprint of each bundle that ignores image tags, digests and version labels, so routine releases don't trip it; anything else does (RBAC, CRD fields, new objects, ports). Static checks can't see everything a bundle does at runtime (for example a CRD field that makes the tool publish Routes), so a person reads the bundle diff, updates `spec.security` if needed, and records it with `yarn security-check --mark-reviewed <tool>`.
 - Without `--strict` (local runs), the same report is printed but only the hard rules below fail.
 
@@ -66,7 +67,12 @@ The goal is an empty baseline. Besides the ratchet, these **hard rules** always 
 
 - a bundle that is not valid YAML or contains no Kubernetes objects (the derivation would otherwise see an empty, harmless-looking profile);
 - a Secret with data inside a bundle;
-- a catalog row whose inline `deployYAML` contains a NetworkPolicy without `versions[].minStorefront: "1.6.0"` or newer.
+- a catalog row whose inline `deployYAML` contains a NetworkPolicy without `versions[].minStorefront: "1.6.0"` or newer;
+- a row that sets both `deployYAML` and `deployURL` (the public catalog carries only the URL), and rows of one release that differ in `deployURL`, `deploySHA256` or `minStorefront`;
+- a module-owned row whose tag names another commit or shares its name with a branch, whose bytes don't match `deploySHA256`, whose tool has no `spec.security`, or which changes a release already on `origin/main`;
+- a module-owned bundle that needs a storefront older than 1.7.0, uses a kind the storefront can't apply, has an image not pinned as `registry/repo:tag@sha256` or an image trigger, loses `AUTH_MODE` on update, or is a `--preview` bundle; or whose pinned tags, or the plugin image storefront 1.7 runs for each row, don't resolve to the bundle's digests.
+
+The nightly run also checks that the public API serves only rows of the catalog (`yarn check-api`): clusters install from the API.
 
 The report also warns when a declaration understates the bundle (declared level below the derived one, or a Route not listed in `spec.security.network.routes`) and lists tools with no declaration.
 

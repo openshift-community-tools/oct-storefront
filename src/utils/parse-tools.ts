@@ -82,6 +82,7 @@ function asVersions(v: unknown, warnings?: string[]): ToolVersion[] {
       gitRef: asString(o.gitRef) || undefined,
       // the public API spells it deployUrl
       deployURL: asString(o.deployURL) || asString(o.deployUrl) || undefined,
+      deploySHA256: asString(o.deploySHA256) || asString(o.deploySha256) || undefined,
       deployYAML: asString(o.deployYAML) || undefined,
       minStorefront: asString(o.minStorefront) || undefined,
       security: parseSecurity(o.security, warnings),
@@ -367,6 +368,7 @@ export function toCommunityYaml(tools: CommunityTool[]): string {
           if (ver.image) row.image = str(ver.image);
           if (ver.gitRef) row.gitRef = str(ver.gitRef);
           if (ver.deployURL) row.deployURL = str(ver.deployURL);
+          if (ver.deploySHA256) row.deploySHA256 = str(ver.deploySHA256);
           if (ver.deployYAML) row.deployYAML = str(ver.deployYAML);
           if (ver.minStorefront) row.minStorefront = str(ver.minStorefront);
           if (ver.security) row.security = securityToJson(ver.security);
