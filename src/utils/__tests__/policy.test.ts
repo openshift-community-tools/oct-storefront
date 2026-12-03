@@ -183,11 +183,13 @@ describe('evaluate: individual rules (enforce)', () => {
   });
 
   it('requireNetworkPolicy flags proxied backends without one', () => {
-    const wb = deriveProfile(deploy('oct-windows-builder'));
-    expect(evaluate(enforce('requireNetworkPolicy: true'), ctx(wb)).reasons.map((r) => r.id)).toContain('network-policy');
-    // Bare Metal ships NetworkPolicies since its security-framework migration.
-    const bm = deriveProfile(deploy('oct-baremetal'));
-    expect(evaluate(enforce('requireNetworkPolicy: true'), ctx(bm)).reasons.map((r) => r.id)).not.toContain('network-policy');
+    const mg = deriveProfile(deploy('oct-must-gather'));
+    expect(evaluate(enforce('requireNetworkPolicy: true'), ctx(mg)).reasons.map((r) => r.id)).toContain('network-policy');
+    // Bare Metal, Storage Bench and Windows Builder ship NetworkPolicies since their security-framework migrations.
+    for (const name of ['oct-baremetal', 'oct-storage-bench', 'oct-windows-builder']) {
+      const p = deriveProfile(deploy(name));
+      expect(evaluate(enforce('requireNetworkPolicy: true'), ctx(p)).reasons.map((r) => r.id), name).not.toContain('network-policy');
+    }
   });
 
   it('rbacWidening applies to updates that add permissions', () => {

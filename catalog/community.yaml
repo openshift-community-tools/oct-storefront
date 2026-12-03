@@ -29,7 +29,7 @@ spec:
   security:
     schema: 1
     level: privileged
-    summary: Inventory for Metal3 BareMetalHosts. Registers hosts with the signed-in user's own credentials and serves golden images to Ironic from a cache; only the image files are published by a Route.
+    summary: Inventory for Metal3 BareMetalHosts. Registers hosts with the signed-in user's own credentials and serves golden images to Ironic from a cache; only the image files are published by a Route. Image exports are allowed only in the image namespaces.
     backend:
       services: [discovery-service]
       auth: ssar
@@ -41,17 +41,25 @@ spec:
       routes:
         - { name: image-cache, paths: [/api/v1/image-cache/images/], why: "Ironic downloads golden images over plain HTTP without a user; only the image files are published, the API stays behind the console proxy." }
       egress:
-        - { host: "BMC addresses entered in the register wizard", why: "Discovery reads hardware details from the BMC (Redfish); only users allowed to create BareMetalHosts in the target namespace can use it." }
+        - { host: "BMC addresses entered in the register wizard", why: "Discovery reads hardware details from the BMC (Redfish); only users allowed to create BareMetalHosts in the target namespace can use it. Loopback, link-local (cloud metadata), the cluster's pod and service networks and the API server are refused." }
     rbac:
       rules:
-        - { apiGroups: [cdi.kubevirt.io], resources: [datasources], verbs: [get, list], why: Find the golden image to export. }
-        - { apiGroups: [snapshot.storage.k8s.io], resources: [volumesnapshots, volumesnapshotclasses], verbs: [get, list], why: Find the snapshot behind a golden image. }
-        - { apiGroups: [storage.k8s.io], resources: [storageclasses], verbs: [get, list], why: Pick a StorageClass for exports. }
-        - { apiGroups: [export.kubevirt.io], resources: [virtualmachineexports], verbs: [get, list, create, delete], why: Export golden images into the image cache. }
-        - { apiGroups: [""], resources: [secrets], verbs: [get], why: "Read the token of the VM export it created (get only). Cluster-wide because the image namespace exists only with OpenShift Virtualization, and a Role there would block installing Bare Metal without it; exports are limited to IMAGE_NAMESPACES (default openshift-virtualization-os-images) in code." }
-        - { apiGroups: [""], resources: [persistentvolumeclaims], verbs: [get, list, create, delete], why: Volumes for exported images. }
-        - { apiGroups: [route.openshift.io], resources: [routes], verbs: [get, list], why: Find the image-cache URL to give Ironic. }
-    secrets: { access: cluster, why: "VM export tokens (get only). BMC credentials are created by the signed-in user, not by this tool." }
+        - { apiGroups: [storage.k8s.io], resources: [storageclasses], verbs: [get, list], why: Pick a StorageClass for the temporary PVC restored from a golden-image snapshot. }
+        - { apiGroups: [snapshot.storage.k8s.io], resources: [volumesnapshotclasses, volumesnapshotcontents], verbs: [get], why: "Find the CSI driver of a golden image's snapshot (class) and the volume mode it was taken in (content), for the temporary PVC restored from it." }
+        - { apiGroups: [config.openshift.io], resources: [networks, infrastructures], resourceNames: [cluster], verbs: [get], why: "Discovery refuses BMC addresses in the cluster's pod and service networks and the API server's." }
+        - { apiGroups: [cdi.kubevirt.io], resources: [datasources], verbs: [get], why: "Image namespaces only (ClusterRole discovery-service-image-export, bound by a RoleBinding in each image namespace, see privileged.runtimeCreates): find the golden image to export." }
+        - { apiGroups: [snapshot.storage.k8s.io], resources: [volumesnapshots], verbs: [get], why: "Image namespaces only: find the snapshot behind a golden image." }
+        - { apiGroups: [""], resources: [persistentvolumeclaims], verbs: [get, list, create, delete], why: "Image namespaces only: temporary PVCs restored from snapshots, deleted after use and at startup. In its own namespace: read the image-cache PVC (get)." }
+        - { apiGroups: [export.kubevirt.io], resources: [virtualmachineexports], verbs: [get, list, create, delete], why: "Image namespaces only: export golden images into the image cache, and remove its own leftover exports at startup." }
+        - { apiGroups: [""], resources: [secrets], verbs: [get], why: "Image namespaces only: the token of the VM export it created (get only). ClusterRole discovery-service-image-export is not bound cluster-wide; the review rates it cluster-wide only because its RoleBinding is created at runtime." }
+        - { apiGroups: [""], resources: [events], verbs: [list], why: "Image namespaces only: report why a temporary PVC can't be provisioned (its ProvisioningFailed events)." }
+        - { apiGroups: [route.openshift.io], resources: [routes], resourceNames: [image-cache], verbs: [get], why: "Its own namespace: find the image-cache URL to give Ironic." }
+    privileged:
+      scc: []
+      hostAccess: []
+      runtimeCreates:
+        - { kind: RoleBinding, name: discovery-service-image-export, cleanup: "oc delete rolebinding discovery-service-image-export -n openshift-virtualization-os-images", why: "In each image namespace (IMAGE_NAMESPACES, default openshift-virtualization-os-images), on the first image prepare there, with the preparing user's own token: binds ClusterRole discovery-service-image-export to the discovery-service ServiceAccount. Not in the bundle because that namespace exists only with OpenShift Virtualization. Only someone who may grant those rules there (for example a cluster admin) can create it." }
+    secrets: { access: namespaced, why: "VM export tokens (get only), in the image namespaces only. BMC credentials are created by the signed-in user, not by this tool." }
   versions:
     - version: "0.1.1"
       channel: stable
@@ -103,6 +111,16 @@ spec:
       openshift: ["4.22"]
       image: quay.io/openshift-community-tools/oct-baremetal:0.2.2-ocp4.22
       gitRef: v0.2.2
+    - version: "0.3.0"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-baremetal:0.3.0-ocp4.21
+      gitRef: v0.3.0
+    - version: "0.3.0"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-baremetal:0.3.0-ocp4.22
+      gitRef: v0.3.0
 ---
 apiVersion: communitytools.io/v1alpha1
 kind: CommunityTool
@@ -201,6 +219,16 @@ spec:
       openshift: ["4.22"]
       image: quay.io/openshift-community-tools/oct-network-bond:0.3.0-ocp4.22
       gitRef: v0.3.0
+    - version: "0.4.0"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-network-bond:0.4.0-ocp4.21
+      gitRef: v0.4.0
+    - version: "0.4.0"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-network-bond:0.4.0-ocp4.22
+      gitRef: v0.4.0
 ---
 apiVersion: communitytools.io/v1alpha1
 kind: CommunityTool
@@ -239,6 +267,16 @@ spec:
         - { kind: ConsoleNotification, name: oct-banner, cleanup: Removed when you clear the banner., why: The banner itself (cluster-scoped; created with your permissions). }
     secrets: { access: none }
   versions:
+    - version: "1.2.0"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-banner:1.2.0-ocp4.21
+      gitRef: v1.2.0
+    - version: "1.2.0"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-banner:1.2.0-ocp4.22
+      gitRef: v1.2.0
     - version: "1.1.1"
       channel: stable
       openshift: ["4.21"]
@@ -297,23 +335,26 @@ spec:
   minOpenShift: "4.21"
   security:
     schema: 1
-    level: cluster-write
-    summary: Builds sysprepped Windows golden disks for OpenShift Virtualization from an ISO you provide, in the namespace you choose, and points the matching Template at the result.
+    level: privileged
+    summary: Builds sysprepped Windows golden disks for OpenShift Virtualization from an ISO you provide and points the matching Template at the result. The builder works only in its own namespace, the golden-image namespace (openshift-virtualization-os-images) and the Template namespace (openshift), and checks every request with the caller's own permissions.
     backend:
       services: [windows-builder]
-      auth: none
+      auth: ssar
+      authModeDefault: enforce
       publicPaths: []
-    network: { ingress: console-only, networkPolicy: false, routes: [], egress: [] }
+    network: { ingress: console-only, networkPolicy: true, routes: [], egress: [] }
     rbac:
       rules:
-        - { apiGroups: [cdi.kubevirt.io], resources: [datavolumes, datasources, datavolumes/source], verbs: [get, list, watch, create, update, patch, delete], why: Import the ISO and publish the finished disk as a DataSource. }
-        - { apiGroups: [kubevirt.io], resources: [virtualmachines, virtualmachineinstances], verbs: [get, list, watch, create, update, patch, delete], why: The temporary VM that installs and sysprepps Windows. }
-        - { apiGroups: [template.openshift.io], resources: [templates], verbs: [get, list, watch, create, update, patch], why: Point the matching Windows Template at the new DataSource. }
-        - { apiGroups: [""], resources: [configmaps, persistentvolumeclaims], verbs: [get, list, watch, create, update, patch, delete], why: Build scripts and disks in the namespace you choose. }
-        - { apiGroups: [storage.k8s.io], resources: [storageclasses], verbs: [get, list], why: Choose the StorageClass for the disk. }
-        - { apiGroups: [batch], resources: [jobs], verbs: [get, list, watch, create, delete], why: Builder Jobs in its own namespace. }
-        - { apiGroups: [""], resources: [pods, pods/log], verbs: [get, list], why: Build progress from the builder pods' logs (its own namespace). }
-    secrets: { access: none }
+        - { apiGroups: [cdi.kubevirt.io], resources: [datavolumes, datavolumes/source], verbs: [get, create, patch, delete], why: "Its own namespace: import the ISO and create the install disk (patch: the ISO's El Torito annotation; create on datavolumes/source: CDI's check when the install disk is cloned to the golden image). openshift-virtualization-os-images: replace the golden DataVolume (get, create, delete)." }
+        - { apiGroups: [cdi.kubevirt.io], resources: [datasources], verbs: [get, create, update], why: "openshift-virtualization-os-images only: create or update the DataSource that Windows Templates point at. Rated privileged because it is a write in a platform namespace." }
+        - { apiGroups: [kubevirt.io], resources: [virtualmachines, virtualmachineinstances], verbs: [get, create, delete], why: "Its own namespace: the temporary VM that installs and sysprepps Windows." }
+        - { apiGroups: [template.openshift.io], resources: [templates], verbs: [get, create, update], why: "openshift only: point an existing Windows Template at the golden disk, or create a custom one. Rated privileged because it is a write in a platform namespace." }
+        - { apiGroups: [""], resources: [configmaps], verbs: [get, list, create, update, delete], why: "Cluster-wide: get and list only OpenShift Virtualization's virtio-win ConfigMap, by name (its namespace differs between distributions). Its own namespace: build records, and removing the Autounattend ConfigMaps earlier versions kept." }
+        - { apiGroups: [""], resources: [secrets], verbs: [create, delete], why: "Its own namespace: the Autounattend (it can hold passwords) while a build runs. The builder never reads Secrets back." }
+        - { apiGroups: [""], resources: [persistentvolumeclaims], verbs: [get, delete], why: "Its own namespace: the PVCs behind the ISO import and install disk (size on resume, cleanup)." }
+        - { apiGroups: [batch], resources: [jobs], verbs: [get, create, delete], why: "Its own namespace: the Job that patches the ISO for unattended EFI boot." }
+        - { apiGroups: [""], resources: [pods, pods/log], verbs: [get, list], why: "Its own namespace: its own pod (its image, for the Job), and the logs of the install VM's pod (progress) and the Job's pod (errors)." }
+    secrets: { access: namespaced, why: "Creates and deletes the Autounattend Secret in its own namespace; never reads Secrets." }
   versions:
     - version: "1.0.0"
       channel: stable
@@ -535,6 +576,16 @@ spec:
       openshift: ["4.22"]
       image: quay.io/openshift-community-tools/oct-windows-builder:1.1.1-ocp4.22
       gitRef: v1.1.1
+    - version: "1.2.0"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-windows-builder:1.2.0-ocp4.21
+      gitRef: v1.2.0
+    - version: "1.2.0"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-windows-builder:1.2.0-ocp4.22
+      gitRef: v1.2.0
 ---
 apiVersion: communitytools.io/v1alpha1
 kind: CommunityTool
@@ -564,24 +615,35 @@ spec:
   security:
     schema: 1
     level: privileged
-    summary: Runs FIO and RADOS storage benchmarks as Jobs on the StorageClass or Ceph pool you choose, and shows the results.
+    summary: Runs FIO and RADOS storage benchmarks as Jobs on the StorageClass or Ceph pool you choose, and shows the results. FIO runs in its own namespace, RADOS in openshift-storage; every request is checked with the caller's own permissions.
     backend:
       services: [benchmark-runner]
-      auth: none
+      auth: ssar
+      authModeDefault: enforce
       publicPaths: []
-    network: { ingress: console-only, networkPolicy: false, routes: [], egress: [] }
+    network: { ingress: console-only, networkPolicy: true, routes: [], egress: [] }
     rbac:
       rules:
-        - { apiGroups: [batch], resources: [jobs], verbs: [get, list, watch, create, delete], why: Run benchmark Jobs and clean them up. }
-        - { apiGroups: [""], resources: [pods, pods/log], verbs: [get, list, watch], why: Read benchmark results from the Job logs. }
-        - { apiGroups: [""], resources: [persistentvolumeclaims], verbs: [get, list, create, delete], why: Test volumes on the StorageClass being measured. }
-        - { apiGroups: [storage.k8s.io], resources: [storageclasses], verbs: [get, list], why: List StorageClasses to benchmark. }
-        - { apiGroups: [""], resources: [secrets], verbs: [get, list], why: "Ceph credentials for RADOS benchmarks. Cluster-wide today; to be limited to openshift-storage." }
-        - { apiGroups: [""], resources: [configmaps], verbs: [get, list, create, update, patch, delete], why: Benchmark settings and saved results. }
-        - { apiGroups: [ceph.rook.io], resources: [cephblockpools, cephclusters], verbs: [get, list, create, delete], why: A temporary pool for RADOS benchmarks. }
-        - { apiGroups: [ocs.openshift.io], resources: [storageclusters], verbs: [get, list], why: Detect ODF. }
-    secrets: { access: cluster, why: Ceph credentials for RADOS benchmarks. }
+        - { apiGroups: [batch], resources: [jobs], verbs: [get, create, delete], why: "Run benchmark Jobs and clean them up: FIO in its own namespace, RADOS in openshift-storage so the bench pods get the Ceph network (Multus). Rated privileged in openshift-storage, a platform namespace." }
+        - { apiGroups: [""], resources: [pods, pods/log], verbs: [get, list], why: "Read benchmark results from the Job pods' logs (list pods, get logs), and the Multus network of the Ceph pods in openshift-storage." }
+        - { apiGroups: [""], resources: [persistentvolumeclaims], verbs: [create, delete], why: "Its own namespace: test volumes on the StorageClass being measured." }
+        - { apiGroups: [storage.k8s.io], resources: [storageclasses], verbs: [list], why: "The only cluster-wide access: list StorageClasses to benchmark." }
+        - { apiGroups: [""], resources: [secrets], verbs: [get, create, delete], why: "openshift-storage only: get the Ceph connection details and admin keyring by name (rook-ceph-mon, rook-ceph-admin-keyring, rook-ceph-client.admin, rook-ceph-config); create the per-run Secret ceph-bench-config for the bench pod and delete it by name. It never reads the Secret it creates." }
+        - { apiGroups: [""], resources: [configmaps], verbs: [get, create, update, delete], why: "Its own namespace: saved results (sb-bench-results). openshift-storage: get the Ceph monitor endpoints (rook-ceph-mon-endpoints), and delete by name the ceph-bench-config ConfigMap versions up to 0.1.2 left behind." }
+        - { apiGroups: [ceph.rook.io], resources: [cephblockpools], verbs: [get, create, delete], why: "openshift-storage only: a temporary pool for RADOS benchmarks." }
+        - { apiGroups: [ocs.openshift.io], resources: [storageclusters], verbs: [list], why: "openshift-storage only: detect ODF." }
+    secrets: { access: namespaced, why: "Ceph credentials for RADOS benchmarks, by name, in openshift-storage only; the review rates that as privileged because it is a platform namespace." }
   versions:
+    - version: "0.2.0"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-storage-bench:0.2.0-ocp4.21
+      gitRef: v0.2.0
+    - version: "0.2.0"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-storage-bench:0.2.0-ocp4.22
+      gitRef: v0.2.0
     - version: "0.1.2"
       channel: stable
       openshift: ["4.21"]
@@ -661,6 +723,16 @@ spec:
       openshift: ["4.22"]
       image: quay.io/openshift-community-tools/oct-odf-macvlans:0.1.1-ocp4.22
       gitRef: v0.1.1
+    - version: "0.2.0"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-odf-macvlans:0.2.0-ocp4.21
+      gitRef: v0.2.0
+    - version: "0.2.0"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-odf-macvlans:0.2.0-ocp4.22
+      gitRef: v0.2.0
 ---
 apiVersion: communitytools.io/v1alpha1
 kind: CommunityTool
@@ -1167,6 +1239,18 @@ spec:
       image: quay.io/openshift-community-tools/oct-storefront:1.6.3-ocp4.22
       gitRef: v1.6.3
       deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.6.3/deploy/upgrade.yaml
+    - version: "1.7.0"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.7.0-ocp4.21
+      gitRef: v1.7.0
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.7.0/deploy/upgrade.yaml
+    - version: "1.7.0"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.7.0-ocp4.22
+      gitRef: v1.7.0
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.7.0/deploy/upgrade.yaml
 ---
 apiVersion: communitytools.io/v1alpha1
 kind: CommunityTool
@@ -1273,6 +1357,16 @@ spec:
       openshift: ["4.22"]
       image: quay.io/openshift-community-tools/oct-network-bridge:1.2.0-ocp4.22
       gitRef: v1.2.0
+    - version: "1.3.0"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-network-bridge:1.3.0-ocp4.21
+      gitRef: v1.3.0
+    - version: "1.3.0"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-network-bridge:1.3.0-ocp4.22
+      gitRef: v1.3.0
 ---
 apiVersion: communitytools.io/v1alpha1
 kind: CommunityTool
@@ -1369,6 +1463,16 @@ spec:
       openshift: ["4.22"]
       image: quay.io/openshift-community-tools/oct-network-vlan:1.1.5-ocp4.22
       gitRef: v1.1.5
+    - version: "1.2.0"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-network-vlan:1.2.0-ocp4.21
+      gitRef: v1.2.0
+    - version: "1.2.0"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-network-vlan:1.2.0-ocp4.22
+      gitRef: v1.2.0
 ---
 apiVersion: communitytools.io/v1alpha1
 kind: CommunityTool
@@ -1487,6 +1591,16 @@ spec:
       openshift: ["4.22"]
       image: quay.io/openshift-community-tools/oct-network-dhcp:1.1.0-ocp4.22
       gitRef: v1.1.0
+    - version: "1.2.0"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-network-dhcp:1.2.0-ocp4.21
+      gitRef: v1.2.0
+    - version: "1.2.0"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-network-dhcp:1.2.0-ocp4.22
+      gitRef: v1.2.0
 ---
 apiVersion: communitytools.io/v1alpha1
 kind: CommunityTool
@@ -1542,6 +1656,7 @@ spec:
         - { apiGroups: [rbac.authorization.k8s.io], resources: [clusterroles, clusterrolebindings, roles, rolebindings], verbs: [get, list, create, update, patch, delete], why: RBAC for components it deploys for each nested cluster (for example the KubeVirt CSI driver's access to its namespace on the host). }
         - { apiGroups: [octools.io], resources: [nestedclusters, nestedclusters/status, ippools], verbs: [get, list, watch, create, update, patch, delete], why: Its own NestedCluster API and IP pools. }
         - { apiGroups: [""], resources: [nodes, persistentvolumes], verbs: [get, list], why: Check host capacity and volume binding. }
+        - { apiGroups: [authentication.k8s.io], resources: [tokenreviews], verbs: [create], why: "Names the caller in the orchestrator's auth log lines (backend-security-kit IdentifyUsers). What a caller may do is still decided by their own permissions." }
     privileged:
       scc: [anyuid]
       hostAccess: []
@@ -1741,6 +1856,16 @@ spec:
       openshift: ["4.22"]
       image: quay.io/openshift-community-tools/oct-shift-on-shift-virt:0.7.0-ocp4.22
       gitRef: v0.7.0
+    - version: "0.8.0"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-shift-on-shift-virt:0.8.0-ocp4.21
+      gitRef: v0.8.0
+    - version: "0.8.0"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-shift-on-shift-virt:0.8.0-ocp4.22
+      gitRef: v0.8.0
 ---
 apiVersion: communitytools.io/v1alpha1
 kind: CommunityTool

@@ -150,11 +150,20 @@ const ADMIN_MOUNT = { name: 'admin-trusted-ca', mountPath: '/etc/admin-ca' };
 const ADMIN_ENV_FROM = { configMapRef: { name: 'admin-proxy-env' } };
 const ADMIN_TOLERATIONS = [{ key: 'infra', effect: 'NoSchedule' }];
 
+/**
+ * Namespaces the bundles expect but don't create: Storage Bench uses ODF's, Windows
+ * Builder OpenShift Virtualization's golden-image namespace and openshift.
+ */
+function seedPlatformNamespaces(): void {
+  for (const name of ['openshift-storage', 'openshift-virtualization-os-images', 'openshift']) {
+    store.set(keyOf('Namespace', undefined, name), { kind: 'Namespace', metadata: { name, resourceVersion: '1' } });
+  }
+}
+
 /** Install `yaml` on the fake cluster, then tune it the way an admin might. */
 async function installAndTune(yaml: string): Promise<void> {
   store.clear();
-  // Namespaces the bundles expect but don't create (Storage Bench uses ODF's).
-  store.set(keyOf('Namespace', undefined, 'openshift-storage'), { kind: 'Namespace', metadata: { name: 'openshift-storage', resourceVersion: '1' } });
+  seedPlatformNamespaces();
   await applyYaml(yaml, { extensionId: 'oct-test' });
   store.forEach((obj, key) => {
     if (obj.kind !== 'Deployment') return;
@@ -204,8 +213,8 @@ const EXPECTED_PRESERVE_ENV: Record<string, Record<string, string[]>> = {
       'RELEASE_ARCH',
     ],
   },
-  'oct-storage-bench': { 'oct-storage-bench': [], 'benchmark-runner': [] },
-  'oct-windows-builder': { 'oct-windows-builder': [], 'windows-builder': [] },
+  'oct-storage-bench': { 'oct-storage-bench': [], 'benchmark-runner': ['AUTH_MODE'] },
+  'oct-windows-builder': { 'oct-windows-builder': [], 'windows-builder': ['AUTH_MODE'] },
   'oct-storefront (deploy/upgrade.yaml)': { 'oct-storefront': [], 'catalog-service': ['AUTH_MODE', 'FETCH_YAML_ALLOWED_HOSTS', 'COMMUNITY_TOOLS_CATALOG_URL'] },
 };
 
@@ -283,7 +292,7 @@ describe('updating every shipped bundle over itself', () => {
 
   it.each(BUNDLES)('%s: a release with new resources reaches installs nobody tuned', async (_id, yaml) => {
     store.clear();
-    store.set(keyOf('Namespace', undefined, 'openshift-storage'), { kind: 'Namespace', metadata: { name: 'openshift-storage', resourceVersion: '1' } });
+    seedPlatformNamespaces();
     await applyYaml(yaml, { extensionId: 'oct-test' });
     const docs = splitYamlDocs(yaml) as Obj[];
     const NEW = { limits: { memory: '999Mi' }, requests: { cpu: '7m' } };

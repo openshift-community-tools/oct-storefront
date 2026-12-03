@@ -13,6 +13,7 @@ metadata:
   labels:
     app.kubernetes.io/part-of: oct-storage-bench
 ---
+# The only cluster-scoped access: list StorageClasses for the FIO selector.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -20,30 +21,9 @@ metadata:
   labels:
     app.kubernetes.io/part-of: oct-storage-bench
 rules:
-  - apiGroups: ["batch"]
-    resources: ["jobs"]
-    verbs: ["get", "list", "watch", "create", "delete"]
-  - apiGroups: [""]
-    resources: ["pods", "pods/log"]
-    verbs: ["get", "list", "watch"]
-  - apiGroups: [""]
-    resources: ["persistentvolumeclaims"]
-    verbs: ["get", "list", "create", "delete"]
   - apiGroups: ["storage.k8s.io"]
     resources: ["storageclasses"]
-    verbs: ["get", "list"]
-  - apiGroups: [""]
-    resources: ["secrets"]
-    verbs: ["get", "list"]
-  - apiGroups: [""]
-    resources: ["configmaps"]
-    verbs: ["get", "list", "create", "update", "patch", "delete"]
-  - apiGroups: ["ceph.rook.io"]
-    resources: ["cephblockpools", "cephclusters"]
-    verbs: ["get", "list", "create", "delete"]
-  - apiGroups: ["ocs.openshift.io"]
-    resources: ["storageclusters"]
-    verbs: ["get", "list"]
+    verbs: ["list"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -60,6 +40,50 @@ subjects:
     name: benchmark-runner
     namespace: oct-storage-bench
 ---
+# FIO bench Jobs, their test PVCs and the saved results run in the runner's own
+# namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: oct-storage-bench
+  namespace: oct-storage-bench
+  labels:
+    app.kubernetes.io/part-of: oct-storage-bench
+rules:
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["get", "create", "delete"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims"]
+    verbs: ["create", "delete"]
+  # Saved results (ConfigMap sb-bench-results).
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "create", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: oct-storage-bench
+  namespace: oct-storage-bench
+  labels:
+    app.kubernetes.io/part-of: oct-storage-bench
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: oct-storage-bench
+subjects:
+  - kind: ServiceAccount
+    name: benchmark-runner
+    namespace: oct-storage-bench
+---
+# RADOS bench Jobs run in openshift-storage so pods inherit Multus networking.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -70,13 +94,46 @@ metadata:
 rules:
   - apiGroups: ["batch"]
     resources: ["jobs"]
-    verbs: ["create", "get", "list", "delete", "watch"]
+    verbs: ["get", "create", "delete"]
+  # Bench pod logs, and the Multus network of the Ceph tools or OSD pods.
   - apiGroups: [""]
-    resources: ["pods", "pods/log"]
-    verbs: ["get", "list", "watch"]
+    resources: ["pods"]
+    verbs: ["list"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+  # Ceph connection details and the admin keyring, by name only.
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["rook-ceph-mon", "rook-ceph-admin-keyring", "rook-ceph-client.admin", "rook-ceph-config"]
+    verbs: ["get"]
   - apiGroups: [""]
     resources: ["configmaps"]
-    verbs: ["create", "get", "delete"]
+    resourceNames: ["rook-ceph-mon-endpoints"]
+    verbs: ["get"]
+  # The per-run Secret ceph-bench-config (ceph.conf and keyring for the bench pod).
+  # create can't be limited by name; delete is. There is no get: the runner never
+  # reads Secrets it creates.
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["create"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["ceph-bench-config"]
+    verbs: ["delete"]
+  # Startup cleanup of the ConfigMap that versions up to 0.1.2 left behind.
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["ceph-bench-config"]
+    verbs: ["delete"]
+  # The temporary test pool.
+  - apiGroups: ["ceph.rook.io"]
+    resources: ["cephblockpools"]
+    verbs: ["get", "create", "delete"]
+  # ODF detection.
+  - apiGroups: ["ocs.openshift.io"]
+    resources: ["storageclusters"]
+    verbs: ["list"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -154,7 +211,7 @@ spec:
     spec:
       containers:
         - name: plugin
-          image: quay.io/openshift-community-tools/oct-storage-bench:0.1.2-ocp4.22
+          image: quay.io/openshift-community-tools/oct-storage-bench:0.2.0-ocp4.22
           ports:
             - containerPort: 9443
               protocol: TCP
@@ -192,6 +249,9 @@ metadata:
   labels:
     app: benchmark-runner
     app.kubernetes.io/part-of: oct-storage-bench
+  annotations:
+    # Env vars an admin may tune that a storefront update keeps.
+    communitytools.io/preserve-env: "AUTH_MODE"
 spec:
   replicas: 1
   selector:
@@ -205,12 +265,32 @@ spec:
       serviceAccountName: benchmark-runner
       containers:
         - name: benchmark-runner
-          image: quay.io/openshift-community-tools/oct-storage-bench-runner:0.1.2-ocp4.22
+          image: quay.io/openshift-community-tools/oct-storage-bench-runner:0.2.0-ocp4.22
+          env:
+            # Every API call is checked with the caller's own permissions
+            # (backend-security-kit). A cluster admin can override this in the
+            # cluster policy (backends.oct-storage-bench.authMode).
+            - name: AUTH_MODE
+              value: enforce
           ports:
             - containerPort: 8443
               protocol: TCP
             - containerPort: 8080
               protocol: TCP
+          # Plain-HTTP health port (backend-security-kit); the NetworkPolicy lets
+          # the kubelet reach it.
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 30
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8080
+            initialDelaySeconds: 3
+            periodSeconds: 10
           volumeMounts:
             - name: runner-serving-cert
               readOnly: true
@@ -259,3 +339,35 @@ spec:
           name: benchmark-runner
           namespace: oct-storage-bench
           port: 8443
+---
+# Only the console (and kubelet probes) may reach the benchmark runner; no other
+# pod can call it directly and bypass the console proxy.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: benchmark-runner-console-only
+  namespace: oct-storage-bench
+  labels:
+    app.kubernetes.io/part-of: oct-storage-bench
+spec:
+  podSelector:
+    matchLabels:
+      app: benchmark-runner
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: openshift-console
+      ports:
+        - protocol: TCP
+          port: 8443
+    # Plain health port for kubelet probes (host network on OpenShift).
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              policy-group.network.openshift.io/host-network: ""
+      ports:
+        - protocol: TCP
+          port: 8080

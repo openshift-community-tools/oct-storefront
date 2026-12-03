@@ -3,7 +3,8 @@
   "tools": {
     "oct-banner": [],
     "oct-baremetal": [
-      "rbac-cluster-secrets-read ClusterRole/discovery-service-image-cache",
+      "rbac-cluster-secrets-read ClusterRole/discovery-service-image-export",
+      "rbac-unbound-clusterrole ClusterRole/discovery-service-image-export",
       "route-exposed-plain-http Route/image-cache",
       "workload-hardening Deployment/discovery-service",
       "workload-hardening Deployment/oct-baremetal"
@@ -32,9 +33,7 @@
       "workload-hardening Deployment/sos-orchestrator"
     ],
     "oct-storage-bench": [
-      "backend-no-networkpolicy bundle",
-      "rbac-cluster-secrets-read ClusterRole/oct-storage-bench",
-      "rbac-cluster-workload-create ClusterRole/oct-storage-bench",
+      "rbac-cluster-secrets-read Role/oct-storage-bench-rados",
       "rbac-cluster-workload-create Role/oct-storage-bench-rados",
       "rbac-platform-namespace-write Role/openshift-storage/oct-storage-bench-rados",
       "workload-hardening Deployment/benchmark-runner",
@@ -47,7 +46,8 @@
       "workload-hardening Deployment/oct-storefront"
     ],
     "oct-windows-builder": [
-      "backend-no-networkpolicy bundle",
+      "rbac-platform-namespace-write Role/openshift-virtualization-os-images/oct-windows-builder",
+      "rbac-platform-namespace-write Role/openshift/oct-windows-builder",
       "workload-hardening Deployment/oct-windows-builder",
       "workload-hardening Deployment/windows-builder"
     ]
