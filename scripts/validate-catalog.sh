@@ -6,8 +6,11 @@
 #   2. Every image tag in catalog/deploy/*.yaml exists on the registry
 #   3. Both OCP minors (4.21, 4.22) are present for each (tool, semver)
 #   4. The 4.21 row points at a -ocp4.21 tag and 4.22 at -ocp4.22
-#   5. Deploy YAML image tags match the newest catalog version for that tool
-#   6. Every deploy YAML has a matching BUNDLED_DEPLOY entry
+#   5. Deploy YAML image tags match the newest catalog version for that tool among
+#      rows without a manifest of their own (module-owned rows bring their own bundle,
+#      so a bundled file stays at the last version that installs from it)
+#   6. Every deploy YAML has a matching BUNDLED_DEPLOY entry; no row or tool sets both
+#      deployYAML and deployURL (the public catalog carries only the URL)
 #   7. Storefront self rows: present for STOREFRONT_VERSION, and deployURL is
 #      deploy/upgrade.yaml at the row's own gitRef (never a branch such as main)
 #
@@ -88,6 +91,9 @@ with open(sys.argv[1]) as f:
                 'openshift': v.get('openshift', []),
                 'image': v.get('image', ''),
                 'channel': v.get('channel', 'stable'),
+                # The row brings its own manifest (module-owned bundle, or inline); a
+                # blank deployYAML is none, as in the storefront.
+                'ownManifest': bool(v.get('deployURL') or str(v.get('deployYAML') or '').strip()),
             })
 json.dump(tools, sys.stdout)
 PY
@@ -202,11 +208,12 @@ if [[ -d "$DEPLOY_DIR" ]]; then
     [[ ! -f "$deploy_file" ]] && continue
     tool_name=$(basename "$deploy_file" .yaml)
 
-    # Get the newest catalog version's 4.22 image for this tool
+    # The 4.22 image of the newest row that installs from this bundled file (rows with
+    # their own deployURL or deployYAML don't).
     CATALOG_IMAGE=$(python3 - "$ROWS" "$tool_name" <<'PY'
 import json, sys
 rows = json.load(open(sys.argv[1]))
-tool_rows = [r for r in rows if r['tool'] == sys.argv[2] and '4.22' in r['openshift']]
+tool_rows = [r for r in rows if r['tool'] == sys.argv[2] and '4.22' in r['openshift'] and not r['ownManifest']]
 if tool_rows:
     key = lambda r: tuple(int(x) if x.isdigit() else 0 for x in str(r['version']).split('-')[0].split('.'))
     tool_rows.sort(key=key, reverse=True)
@@ -221,12 +228,12 @@ PY
 
     if [[ -n "$CATALOG_IMAGE" && -n "$DEPLOY_PLUGIN_IMAGE" ]]; then
       if [[ "$CATALOG_IMAGE" == "$DEPLOY_PLUGIN_IMAGE" ]]; then
-        green "$tool_name: deploy plugin image matches catalog"
+        green "$tool_name: deploy plugin image matches the newest catalog row without its own manifest"
       else
-        error "$tool_name: deploy=$DEPLOY_PLUGIN_IMAGE vs catalog=$CATALOG_IMAGE"
+        error "$tool_name: deploy=$DEPLOY_PLUGIN_IMAGE vs catalog=$CATALOG_IMAGE (newest row without its own manifest)"
       fi
     elif [[ -z "$CATALOG_IMAGE" ]]; then
-      warn "$tool_name: no catalog entry found (may be storefront-only tile)"
+      warn "$tool_name: no catalog row installs from this file (storefront-only tile, or every row has its own manifest)"
     fi
   done
 else
@@ -252,6 +259,25 @@ else
       fi
     done
   fi
+fi
+
+# Clusters that sync the public catalog never see deployYAML (the API has no such field),
+# so a row or tool with both would install the URL there: allow only one.
+BOTH=$(python3 - "$CATALOG" <<'PY'
+import sys, yaml
+for d in yaml.safe_load_all(open(sys.argv[1])):
+    if not d or 'metadata' not in d:
+        continue
+    spec = d.get('spec') or {}
+    for label, o in [('spec', spec)] + [(str(v.get('version')), v) for v in spec.get('versions') or []]:
+        if str(o.get('deployYAML') or '').strip() and o.get('deployURL'):
+            print(f"{d['metadata'].get('name')} {label}")
+PY
+)
+if [[ -n "$BOTH" ]]; then
+  while IFS= read -r row; do error "$row: sets both deployYAML and deployURL; set only one"; done <<<"$BOTH"
+else
+  green "no row sets both deployYAML and deployURL"
 fi
 
 # ── 7. Deploy YAML kinds the storefront can apply ───────────────────
@@ -364,15 +390,21 @@ else
 fi
 # Older storefronts apply upgrade.yaml to update themselves, so it must not contain kinds
 # they can't apply (checking against this storefront's own kinds would miss that).
-NEWER=$(python3 - "$UPGRADE_YAML" <<'PY'
-import sys, yaml
-newer = {"NetworkPolicy"}  # appliable from storefront 1.6
+NEWER=$(python3 - "$UPGRADE_YAML" "$REPO_DIR/src/utils/k8s-models.ts" <<'PY'
+import re, sys, yaml
+# KIND_SINCE: the kinds newer storefronts added, with the release that first applies them.
+src = open(sys.argv[2]).read()
+block = src[src.index("export const KIND_SINCE"):]
+block = block[:block.index("};")]
+newer = dict(re.findall(r"^\s*(\w+):\s*'([^']+)'", block, re.M))
+if not newer:
+    sys.exit("KIND_SINCE not found in k8s-models.ts")
 kinds = {d.get("kind") for d in yaml.safe_load_all(open(sys.argv[1])) if isinstance(d, dict)}
-print(" ".join(sorted(kinds & newer)))
+print(" ".join(f"{k} (storefront {newer[k]})" for k in sorted(kinds & set(newer))))
 PY
 )
 if [[ -n "$NEWER" ]]; then
-  error "deploy/upgrade.yaml has kinds storefronts before 1.6 cannot apply when they update themselves: $NEWER"
+  error "deploy/upgrade.yaml has kinds older storefronts cannot apply when they update themselves: $NEWER"
 else
   green "deploy/upgrade.yaml has no kinds older storefronts cannot apply"
 fi

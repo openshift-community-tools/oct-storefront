@@ -86,6 +86,13 @@ export type ToolVersion = {
   image?: string;
   gitRef?: string;
   deployURL?: string;
+  /**
+   * sha256 (64 lowercase hex) of the file at deployURL. Set on module-owned rows, whose
+   * deployURL is a bundle the module publishes at its own release tag (AGENTS.md
+   * "Module-owned bundles"); CI fetches the file and checks it. The storefront doesn't
+   * verify it yet (1.7.0 drops the field).
+   */
+  deploySHA256?: string;
   deployYAML?: string;
   /** Oldest storefront that can install this row (e.g. it needs a newer kind). */
   minStorefront?: string;

@@ -83,6 +83,7 @@ describe('toCommunityYaml (I-07)', () => {
             image: evil('row.image'),
             gitRef: evil('row.gitRef'),
             deployURL: evil('row.deployURL'),
+            deploySHA256: evil('row.deploySHA256'),
             minStorefront: evil('row.minStorefront'),
           },
           { version: '1.10', openshift: '4.22' },
@@ -101,7 +102,7 @@ describe('toCommunityYaml (I-07)', () => {
       ].sort(),
     );
     expect(Object.keys(doc.spec.versions[0]).sort()).toEqual(
-      ['version', 'channel', 'openshift', 'minOpenShift', 'maxOpenShift', 'image', 'gitRef', 'deployURL', 'minStorefront'].sort(),
+      ['version', 'channel', 'openshift', 'minOpenShift', 'maxOpenShift', 'image', 'gitRef', 'deployURL', 'deploySHA256', 'minStorefront'].sort(),
     );
     expect(doc.spec.versions[1]).toEqual({ version: '1.10', channel: evil('defaultChannel'), openshift: '4.22' });
 
@@ -134,6 +135,16 @@ describe('toCommunityYaml (I-07)', () => {
 
   it('writes nothing for an empty list', () => {
     expect(toCommunityYaml([])).toBe('');
+  });
+
+  it("reads a row's deploySHA256 in either spelling (the public API writes deploySha256) and keeps it", () => {
+    const sha = 'a'.repeat(64);
+    for (const key of ['deploySHA256', 'deploySha256']) {
+      const yaml = `apiVersion: communitytools.io/v1alpha1\nkind: CommunityTool\nmetadata: {name: oct-x}\nspec:\n  displayName: X\n  consolePlugin: oct-x\n  versions:\n    - {version: "1.0.0", openshift: "4.22", deployURL: "https://example.com/b.yaml", ${key}: "${sha}"}\n`;
+      const [tool] = parseToolList(yaml, 'community');
+      expect(tool.spec.versions?.[0].deploySHA256).toBe(sha);
+      expect(parseToolList(toCommunityYaml([tool]), 'community')[0].spec.versions?.[0].deploySHA256).toBe(sha);
+    }
   });
 });
 

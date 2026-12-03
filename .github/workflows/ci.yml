@@ -4,6 +4,14 @@ on:
   pull_request:
   push:
     branches: [main]
+  # Nightly, on main: module-owned rows install files other repositories serve, so re-check
+  # their tags, bytes and image digests (security-check), that every listed image is still
+  # public (validate-catalog), and that the public API, which clusters install from, serves
+  # only catalog rows (check-api). Catches a moved tag, a deleted image or a stray API row
+  # after merge; storefront 1.7 clusters don't verify deploySHA256 themselves.
+  schedule:
+    - cron: '17 5 * * *'
+  workflow_dispatch:
 
 # Read-only: pull requests from forks run with no secrets and cannot push.
 permissions:
@@ -20,8 +28,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20
-      - name: PyYAML (scripts/validate-catalog.sh tests)
-        run: python3 -c 'import yaml' 2>/dev/null || pip install pyyaml
+      - name: Tools (PyYAML for the validate-catalog.sh tests, skopeo for module bundle image digests)
+        run: |
+          python3 -c 'import yaml' 2>/dev/null || pip install pyyaml
+          command -v skopeo || (sudo apt-get update && sudo apt-get install -y skopeo)
       - run: corepack enable
       - run: yarn install --immutable
       - name: Type check
@@ -32,8 +42,12 @@ jobs:
         run: yarn check-repo
       - name: Unit tests
         run: yarn test
-      - name: Security ratchet (new findings, stale baseline entries, declaration mismatches; see docs/security-model.md)
-        run: yarn security-check --strict
+      - name: Security ratchet (new findings, stale baseline entries, declaration mismatches, module bundles; see docs/security-model.md)
+        run: yarn security-check --strict  # never --local-bundles: module bundles are fetched from their URLs
+      - name: The public API serves only catalog rows (nightly; clusters install from the API)
+        # Also when the security ratchet failed: a stray API row must show up regardless.
+        if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+        run: yarn check-api
       - name: Build
         run: yarn build
 

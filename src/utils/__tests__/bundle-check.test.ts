@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from 'fs';
 import { describe, expect, it } from 'vitest';
-import { bundleBlocker, bundleHasCompanions, bundleVersion, semverFromImage } from '../bundle-check';
-import { compatibleSemvers } from '../catalog-types';
+import { bundleBlocker, bundleHasCompanions, bundlePluginImage, bundleVersion, semverFromImage, storefrontBlocker } from '../bundle-check';
+import { CommunityTool, compatibleSemvers, findVersionForSemver, STOREFRONT_VERSION, ToolVersion } from '../catalog-types';
 import { parseToolList } from '../parse-tools';
 
 describe('semverFromImage', () => {
@@ -42,6 +42,13 @@ const pluginOnly = deployment('oct-x', 'quay.io/org/oct-x:1.2.0-ocp4.22');
 const withCompanion = pluginOnly + deployment('oct-x-backend', 'quay.io/org/oct-x-backend:3.0.0');
 const withCrd = pluginOnly + crd;
 
+describe('bundlePluginImage', () => {
+  it("is the plugin Deployment's plugin container, whatever else the bundle runs", () => {
+    expect(bundlePluginImage(withCompanion, 'oct-x')).toBe('quay.io/org/oct-x:1.2.0-ocp4.22');
+    expect(bundlePluginImage(withCompanion, 'oct-y')).toBe('');
+  });
+});
+
 describe('bundleBlocker', () => {
   it('lets plugin-only tools install any version, older or newer', () => {
     expect(bundleHasCompanions(pluginOnly, 'oct-x')).toBe(false);
@@ -77,22 +84,74 @@ describe('bundleBlocker', () => {
   });
 });
 
+/**
+ * What a tool with companions needs from the catalog: the newest row that installs from
+ * the bundled file is the bundle's version (rows with their own deployURL or deployYAML,
+ * such as module-owned releases, don't install from it, and the file stays frozen), and
+ * the newest row overall installs on this storefront (as installBlocker in
+ * catalog-actions.ts decides: minStorefront, then its own manifest or the bundle).
+ */
+function bundledToolProblems(tool: CommunityTool, yaml: string): string[] {
+  const { displayName, consolePlugin } = tool.spec;
+  const ownManifest = (v: ToolVersion) => Boolean(v.deployYAML?.trim() || v.deployURL);
+  const newestOf = (rows: ToolVersion[]) => compatibleSemvers({ ...tool.spec, versions: rows }, '')[0];
+  const problems: string[] = [];
+  const fromBundle = newestOf((tool.spec.versions || []).filter((v) => !ownManifest(v)));
+  if (fromBundle !== bundleVersion(yaml, consolePlugin)) {
+    problems.push(`newest row without its own manifest is ${fromBundle}, the bundle is ${bundleVersion(yaml, consolePlugin)}`);
+  }
+  const newest = newestOf(tool.spec.versions || []);
+  const row = findVersionForSemver(tool.spec, newest, '');
+  const blocker =
+    storefrontBlocker(displayName, STOREFRONT_VERSION, row?.minStorefront) ||
+    (row && ownManifest(row) ? '' : bundleBlocker(displayName, consolePlugin, yaml, newest));
+  if (blocker) problems.push(blocker);
+  return problems;
+}
+
 describe('bundled catalog', () => {
   const catalogDir = new URL('../../../catalog/', import.meta.url);
   const tools = parseToolList(readFileSync(new URL('community.yaml', catalogDir), 'utf8'), 'community');
 
-  it("offers the bundle's version as the newest row of every tool with companions", () => {
+  it("offers the bundle's version as the newest bundled row of every tool with companions, and the newest row installs", () => {
     let checked = 0;
     for (const file of readdirSync(new URL('deploy/', catalogDir)).filter((f) => f.endsWith('.yaml'))) {
       const id = file.replace(/\.yaml$/, '');
       const tool = tools.find((t) => t.metadata.name === id);
       const yaml = readFileSync(new URL(`deploy/${file}`, catalogDir), 'utf8');
       if (!tool || !bundleHasCompanions(yaml, tool.spec.consolePlugin)) continue;
-      const newest = compatibleSemvers(tool.spec, '')[0];
-      expect({ id, newest }).toEqual({ id, newest: bundleVersion(yaml, tool.spec.consolePlugin) });
-      expect(bundleBlocker(tool.spec.displayName, tool.spec.consolePlugin, yaml, newest)).toBe('');
+      expect({ id, problems: bundledToolProblems(tool, yaml) }).toEqual({ id, problems: [] });
       checked += 1;
     }
     expect(checked).toBeGreaterThan(0);
+  });
+
+  describe('a tool with companions that moved to module-owned releases', () => {
+    const row = (version: string, extra: Partial<ToolVersion> = {}): ToolVersion => ({
+      version,
+      openshift: ['4.21', '4.22'],
+      image: `quay.io/org/oct-x:${version}-ocp4.22`,
+      ...extra,
+    });
+    const own = { deployURL: 'https://raw.githubusercontent.com/openshift-community-tools/oct-x/v1.3.0/deploy/bundle.yaml', minStorefront: '1.7.0' };
+    const tool = (versions: ToolVersion[]) =>
+      ({ metadata: { name: 'oct-x' }, spec: { displayName: 'X', consolePlugin: 'oct-x', versions } }) as unknown as CommunityTool;
+
+    it('is valid with a newer module-owned row above the frozen bundle', () => {
+      expect(bundledToolProblems(tool([row('1.3.0', own), row('1.2.0'), row('1.1.0')]), withCompanion)).toEqual([]);
+    });
+
+    it('still catches a bundled file that is behind its newest bundled row', () => {
+      expect(bundledToolProblems(tool([row('1.3.0'), row('1.2.0')]), withCompanion)).toEqual([
+        'newest row without its own manifest is 1.3.0, the bundle is 1.2.0',
+        'X 1.3.0 needs a newer Community Tools Storefront: this one only has the 1.2.0 manifests. Update the storefront first.',
+      ]);
+    });
+
+    it('catches a newest row this storefront is too old for', () => {
+      expect(bundledToolProblems(tool([row('1.3.0', { ...own, minStorefront: '99.0.0' }), row('1.2.0')]), withCompanion)).toEqual([
+        `X needs storefront 99.0.0 or newer (this is ${STOREFRONT_VERSION}). Update the storefront first.`,
+      ]);
+    });
   });
 });
