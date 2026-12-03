@@ -13,6 +13,6 @@ exports[`catalog deploy bundles > derives a profile for every bundle (levels sna
   "oct-odf-macvlans.yaml": "plugin",
   "oct-shift-on-shift-virt.yaml": "privileged",
   "oct-storage-bench.yaml": "privileged",
-  "oct-windows-builder.yaml": "cluster-write",
+  "oct-windows-builder.yaml": "privileged",
 }
 `;
