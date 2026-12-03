@@ -1,0 +1,264 @@
+apiVersion: communitytools.io/v1alpha1
+kind: CommunityTool
+metadata:
+  name: oct-shift-on-shift-virt
+spec:
+  displayName: Shift-on-Shift Virt
+  description: >-
+    Deploy standalone OpenShift clusters on KubeVirt virtual machines
+    (full OCP-on-OCP, not HyperShift). A wizard drives an agent-based install
+    onto a per-cluster user-defined network; one bastion VM provides nested
+    DNS, the Machine Config Server relay and an optional graphical desktop for
+    reaching the nested console. Optionally extends a host StorageClass into
+    the nested cluster (KubeVirt CSI) and installs OpenShift Virtualization
+    there.
+  category: compute
+  source: community
+  git: https://github.com/openshift-community-tools/oct-shift-on-shift-virt
+  consolePlugin: oct-shift-on-shift-virt
+  href: /community-tools/compute/shift-on-shift-virt
+  icon: tiles/oct-shift-on-shift-virt.svg
+  # Needs KubeVirt (OpenShift Virtualization) and a StorageClass that can bind
+  # RWX Block volumes: nested VM root disks use them so masters stay
+  # live-migratable. The wizard also asks for an external VLAN NAD plus API and
+  # ingress IPs on it.
+  defaultChannel: stable
+  channels:
+    stable: {}
+    candidate: {}
+  validatedOn:
+    - "4.22"
+  minOpenShift: "4.21"
+  security:
+    schema: 1
+    level: privileged
+    summary: Deploys standalone OpenShift clusters on KubeVirt VMs, by installing them or by cloning a master cluster's disk snapshots (Express). Each nested cluster gets its own namespace, network, VMs, disks and helper services, managed by an orchestrator through the NestedCluster API.
+    backend:
+      services: [sos-orchestrator]
+      auth: ssar
+      authModeDefault: audit
+      publicPaths: []
+    network: { ingress: console-only, networkPolicy: true, routes: [], egress: [] }
+    rbac:
+      rules:
+        - { apiGroups: [""], resources: [namespaces], verbs: [get, list, watch, create, delete], why: "One namespace per nested cluster; only namespaces it created are ever deleted." }
+        - { apiGroups: [kubevirt.io, subresources.kubevirt.io], resources: [virtualmachines, virtualmachineinstances], verbs: [get, list, watch, create, update, patch, delete], why: The nested cluster's control-plane and worker VMs and the bastion. }
+        - { apiGroups: [cdi.kubevirt.io, snapshot.storage.k8s.io, storage.k8s.io], resources: [datavolumes, volumeimportsources, storageprofiles, volumesnapshots, volumesnapshotcontents, volumesnapshotclasses, storageclasses], verbs: [get, list, watch, create, update, patch, delete], why: VM disks and the optional nested storage (KubeVirt CSI). }
+        - { apiGroups: [k8s.ovn.org, k8s.cni.cncf.io], resources: [clusteruserdefinednetworks, network-attachment-definitions, ipamclaims], verbs: [get, list, watch, create, update, patch, delete], why: A user-defined network per nested cluster. }
+        - { apiGroups: [security.openshift.io], resources: [securitycontextconstraints], resourceNames: [anyuid], verbs: [use], why: "Helper pods (HAProxy, DNS) that run as a fixed UID." }
+        - { apiGroups: [""], resources: [secrets, configmaps, services, serviceaccounts, endpoints, persistentvolumeclaims, resourcequotas], verbs: [get, list, watch, create, update, patch, delete], why: "Each nested cluster's pull secret, kubeconfig and install config, the Services for its API and ingress, and a quota for its namespace." }
+        - { apiGroups: ["", apps, batch, discovery.k8s.io], resources: [pods, pods/exec, pods/log, deployments, jobs, endpointslices], verbs: [get, list, watch, create, update, patch, delete], why: "Helper deployments and install jobs; reads install logs and runs the network self-test (exec)." }
+        - { apiGroups: [route.openshift.io, config.openshift.io, operator.openshift.io], resources: [routes, infrastructures, dnses, ingresscontrollers], verbs: [get, list, watch, create, update, patch, delete], why: "Optionally publishes the nested API and console, and with publishAppRoutes the nested cluster's own app routes, through host Routes; reads the host domain." }
+        - { apiGroups: [rbac.authorization.k8s.io], resources: [clusterroles, clusterrolebindings, roles, rolebindings], verbs: [get, list, create, update, patch, delete], why: RBAC for components it deploys for each nested cluster (for example the KubeVirt CSI driver's access to its namespace on the host). }
+        - { apiGroups: [octools.io], resources: [nestedclusters, nestedclusters/status, ippools], verbs: [get, list, watch, create, update, patch, delete], why: Its own NestedCluster API and IP pools. }
+        - { apiGroups: [""], resources: [nodes, persistentvolumes], verbs: [get, list], why: Check host capacity and volume binding. }
+        - { apiGroups: [authentication.k8s.io], resources: [tokenreviews], verbs: [create], why: "Names the caller in the orchestrator's auth log lines (backend-security-kit IdentifyUsers). What a caller may do is still decided by their own permissions." }
+    privileged:
+      scc: [anyuid]
+      hostAccess: []
+      runtimeCreates:
+        - { kind: Namespace, name: per nested cluster, cleanup: Deleted with the nested cluster (only namespaces it created)., why: Isolates each nested cluster. }
+        - { kind: ClusterUserDefinedNetwork, name: per nested cluster, why: The nested cluster's internal network. }
+        - { kind: Route, name: per nested cluster (optional), why: "Publishes the nested API and console on the host's apps domain when externalAccess.hostRoutes is on. With externalAccess.publishAppRoutes it also publishes every route of the nested cluster outside openshift-* and kube-* namespaces under the host's *.apps (a route opts out with the annotation sos.octools.io/publish-host-route=false)." }
+    secrets: { access: cluster, why: Nested clusters' pull secrets and kubeconfigs in their namespaces (granted cluster-wide today). }
+  versions:
+    - version: "0.1.0"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-shift-on-shift-virt:0.1.0-ocp4.21
+      gitRef: v0.1.0
+    - version: "0.1.0"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-shift-on-shift-virt:0.1.0-ocp4.22
+      gitRef: v0.1.0
+    - version: "0.2.0"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-shift-on-shift-virt:0.2.0-ocp4.21
+      gitRef: v0.2.0
+    - version: "0.2.0"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-shift-on-shift-virt:0.2.0-ocp4.22
+      gitRef: v0.2.0
+    - version: "0.2.1"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-shift-on-shift-virt:0.2.1-ocp4.21
+      gitRef: v0.2.1
+    - version: "0.2.1"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-shift-on-shift-virt:0.2.1-ocp4.22
+      gitRef: v0.2.1
+    - version: "0.2.2"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-shift-on-shift-virt:0.2.2-ocp4.21
+      gitRef: v0.2.2
+    - version: "0.2.2"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-shift-on-shift-virt:0.2.2-ocp4.22
+      gitRef: v0.2.2
+    - version: "0.3.0"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-shift-on-shift-virt:0.3.0-ocp4.21
+      gitRef: v0.3.0
+    - version: "0.3.0"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-shift-on-shift-virt:0.3.0-ocp4.22
+      gitRef: v0.3.0
+    - version: "0.3.1"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-shift-on-shift-virt:0.3.1-ocp4.21
+      gitRef: v0.3.1
+    - version: "0.3.1"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-shift-on-shift-virt:0.3.1-ocp4.22
+      gitRef: v0.3.1
+    - version: "0.3.2"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-shift-on-shift-virt:0.3.2-ocp4.21
+      gitRef: v0.3.2
+    - version: "0.3.2"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-shift-on-shift-virt:0.3.2-ocp4.22
+      gitRef: v0.3.2
+    - version: "0.4.0"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-shift-on-shift-virt:0.4.0-ocp4.21
+      gitRef: v0.4.0
+    - version: "0.4.0"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-shift-on-shift-virt:0.4.0-ocp4.22
+      gitRef: v0.4.0
+    - version: "0.4.1"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-shift-on-shift-virt:0.4.1-ocp4.21
+      gitRef: v0.4.1
+    - version: "0.4.1"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-shift-on-shift-virt:0.4.1-ocp4.22
+      gitRef: v0.4.1
+    - version: "0.4.2"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-shift-on-shift-virt:0.4.2-ocp4.21
+      gitRef: v0.4.2
+    - version: "0.4.2"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-shift-on-shift-virt:0.4.2-ocp4.22
+      gitRef: v0.4.2
+    - version: "0.4.4"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-shift-on-shift-virt:0.4.4-ocp4.21
+      gitRef: v0.4.4
+    - version: "0.4.4"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-shift-on-shift-virt:0.4.4-ocp4.22
+      gitRef: v0.4.4
+    - version: "0.5.0"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-shift-on-shift-virt:0.5.0-ocp4.21
+      gitRef: v0.5.0
+    - version: "0.5.0"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-shift-on-shift-virt:0.5.0-ocp4.22
+      gitRef: v0.5.0
+    - version: "0.5.1"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-shift-on-shift-virt:0.5.1-ocp4.21
+      gitRef: v0.5.1
+    - version: "0.5.1"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-shift-on-shift-virt:0.5.1-ocp4.22
+      gitRef: v0.5.1
+    - version: "0.5.2"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-shift-on-shift-virt:0.5.2-ocp4.21
+      gitRef: v0.5.2
+    - version: "0.5.2"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-shift-on-shift-virt:0.5.2-ocp4.22
+      gitRef: v0.5.2
+    - version: "0.5.3"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-shift-on-shift-virt:0.5.3-ocp4.21
+      gitRef: v0.5.3
+    - version: "0.5.3"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-shift-on-shift-virt:0.5.3-ocp4.22
+      gitRef: v0.5.3
+    - version: "0.5.4"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-shift-on-shift-virt:0.5.4-ocp4.21
+      gitRef: v0.5.4
+    - version: "0.5.4"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-shift-on-shift-virt:0.5.4-ocp4.22
+      gitRef: v0.5.4
+    - version: "0.6.0"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-shift-on-shift-virt:0.6.0-ocp4.21
+      gitRef: v0.6.0
+    - version: "0.6.0"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-shift-on-shift-virt:0.6.0-ocp4.22
+      gitRef: v0.6.0
+    - version: "0.6.1"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-shift-on-shift-virt:0.6.1-ocp4.21
+      gitRef: v0.6.1
+    - version: "0.6.1"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-shift-on-shift-virt:0.6.1-ocp4.22
+      gitRef: v0.6.1
+    - version: "0.7.0"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-shift-on-shift-virt:0.7.0-ocp4.21
+      gitRef: v0.7.0
+    - version: "0.7.0"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-shift-on-shift-virt:0.7.0-ocp4.22
+      gitRef: v0.7.0
+    - version: "0.8.0"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-shift-on-shift-virt:0.8.0-ocp4.21
+      gitRef: v0.8.0
+    - version: "0.8.0"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-shift-on-shift-virt:0.8.0-ocp4.22
+      gitRef: v0.8.0

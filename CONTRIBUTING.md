@@ -37,8 +37,12 @@ checklist in [docs/extension-standard.md](docs/extension-standard.md). In short:
   OpenShift minors (`-ocp4.22` and `-ocp4.21`) and list those exact tags in
   `spec.versions[].image`. Community **Add** has no pull secret: a private or
   missing tag installs a plugin that never becomes Ready.
-- Add one `versions` row per OpenShift minor to `catalog/community.yaml`.
-  `spec.href` must match a route in your `console-extensions.json`.
+- Your tool's catalog entry is its own file, `catalog/tools/oct-<name>.yaml` (one
+  CommunityTool, named after `metadata.name`). Add one `versions` row per OpenShift
+  minor there, then run `python3 scripts/gen-catalog.py` and commit both files:
+  `catalog/community.yaml` is generated from `catalog/tools/` (never edit it by hand),
+  and CI fails when it is out of date. `spec.href` must match a route in your
+  `console-extensions.json`.
 - If Add needs more than Namespace/Deployment/Service/ConsolePlugin (PVCs, RBAC,
   sidecars), put the complete YAML in `catalog/deploy/oct-<name>.yaml` and
   register it in `BUNDLED_DEPLOY`. Omit `storageClassName` so the cluster default
@@ -71,13 +75,15 @@ Then:
 
 1. Commit `deploy/bundle.yaml` alone and run the same command again: it prints the two
    catalog rows, whose `deployURL` is that commit.
-2. On a storefront branch, add the rows at the top of your tool's `versions` and run
+2. On a storefront branch, add the rows at the top of `versions` in
+   `catalog/tools/oct-<name>.yaml`, run `python3 scripts/gen-catalog.py`, then run
    `yarn security-check --strict --local-bundles` (it reads the bundle the script copied to
    `.cache/oct-bundles/`). If it says the declaration needs a review, check `spec.security`
    still describes the bundle and run `yarn security-check --mark-reviewed oct-<name>`.
 3. Tag `v<x.y.z>` on the bundle's commit and push the tag. Never move it, and never create a
    branch with the same name.
-4. Open the storefront pull request with the rows. CI checks that the tag names the commit,
+4. Open the storefront pull request with the tool's file and the regenerated
+   `catalog/community.yaml`. CI checks that the tag names the commit,
    the file's sha256, the pinned images and that each row's image tag is the bundle's plugin
    build, and runs the usual security checks. A published release never changes: fix a
    mistake with a new version.
@@ -137,7 +143,8 @@ Leave these to the maintainers. Do not change them in a pull request:
 
 - the storefront version in `package.json` (both places), `src/utils/catalog-types.ts`,
   README, AGENTS.md, `deploy/install.yaml` and `deploy/upgrade.yaml`
-- the storefront's own catalog rows (self rows) and `scripts/gen-upgrade-yaml.py` output
+- the storefront's own catalog rows (self rows, `catalog/tools/oct-storefront.yaml`) and
+  `scripts/gen-upgrade-yaml.py` output
 - storefront and catalog-service images (`<version>-ocp4.22` and `-ocp4.21`;
   published tags are never overwritten) and git tags
 

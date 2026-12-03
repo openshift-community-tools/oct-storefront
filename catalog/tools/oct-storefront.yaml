@@ -1,0 +1,476 @@
+apiVersion: communitytools.io/v1alpha1
+kind: CommunityTool
+metadata:
+  name: oct-storefront
+spec:
+  displayName: Community Tools Storefront
+  description: >-
+    The OCT catalog and extension manager. This tile shows when a
+    storefront update is available. Update fetches the latest install
+    manifest from GitHub and applies it.
+  category: management
+  source: community
+  git: https://github.com/openshift-community-tools/oct-storefront
+  consolePlugin: oct-storefront
+  href: /community-tools/management/storefront
+  icon: tiles/oct-storefront.svg
+  defaultChannel: stable
+  channels:
+    stable: {}
+  validatedOn:
+    - "4.21"
+    - "4.22"
+  minOpenShift: "4.21"
+  security:
+    schema: 1
+    level: cluster-write
+    summary: Installs catalog tools with the signed-in user's own credentials after a review screen. Its own permissions are limited to enabling its plugin and reading the cluster policy.
+    backend:
+      services: [catalog-service]
+      auth: ssar
+      authModeDefault: audit
+      publicPaths: []
+    network:
+      ingress: console-only
+      networkPolicy: false
+      routes: []
+      egress:
+        - { host: api.octools.net, why: "Public catalog, download counts and ratings (telemetry can be turned off in the cluster policy)." }
+    rbac:
+      rules:
+        - { apiGroups: [operator.openshift.io], resources: [consoles], resourceNames: [cluster], verbs: [get, patch], why: The one-time install Job adds the storefront to the console's plugin list. }
+        - { apiGroups: [""], resources: [configmaps], resourceNames: [community-tools-policy], verbs: [get], why: "Every user (and extension backend) can read the cluster policy; nothing else." }
+    secrets: { access: none }
+  versions:
+    - version: "1.4.6"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.4.6-ocp4.21
+      gitRef: v1.4.6
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.4.6/deploy/upgrade.yaml
+    - version: "1.4.6"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.4.6-ocp4.22
+      gitRef: v1.4.6
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.4.6/deploy/upgrade.yaml
+    - version: "1.4.7"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.4.7-ocp4.21
+      gitRef: v1.4.7
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.4.7/deploy/upgrade.yaml
+    - version: "1.4.7"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.4.7-ocp4.22
+      gitRef: v1.4.7
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.4.7/deploy/upgrade.yaml
+    - version: "1.4.8"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.4.8-ocp4.21
+      gitRef: v1.4.8
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.4.8/deploy/upgrade.yaml
+    - version: "1.4.8"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.4.8-ocp4.22
+      gitRef: v1.4.8
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.4.8/deploy/upgrade.yaml
+    - version: "1.4.9"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.4.9-ocp4.21
+      gitRef: v1.4.9
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.4.9/deploy/upgrade.yaml
+    - version: "1.4.9"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.4.9-ocp4.22
+      gitRef: v1.4.9
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.4.9/deploy/upgrade.yaml
+    - version: "1.5.0"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.5.0-ocp4.21
+      gitRef: v1.5.0
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.5.0/deploy/upgrade.yaml
+    - version: "1.5.0"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.5.0-ocp4.22
+      gitRef: v1.5.0
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.5.0/deploy/upgrade.yaml
+    - version: "1.5.1"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.5.1-ocp4.21
+      gitRef: v1.5.1
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.5.1/deploy/upgrade.yaml
+    - version: "1.5.1"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.5.1-ocp4.22
+      gitRef: v1.5.1
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.5.1/deploy/upgrade.yaml
+    - version: "1.5.2"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.5.2-ocp4.21
+      gitRef: v1.5.2
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.5.2/deploy/upgrade.yaml
+    - version: "1.5.2"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.5.2-ocp4.22
+      gitRef: v1.5.2
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.5.2/deploy/upgrade.yaml
+    - version: "1.5.3"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.5.3-ocp4.21
+      gitRef: v1.5.3
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.5.3/deploy/upgrade.yaml
+    - version: "1.5.3"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.5.3-ocp4.22
+      gitRef: v1.5.3
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.5.3/deploy/upgrade.yaml
+    - version: "1.5.4"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.5.4-ocp4.21
+      gitRef: v1.5.4
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.5.4/deploy/upgrade.yaml
+    - version: "1.5.4"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.5.4-ocp4.22
+      gitRef: v1.5.4
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.5.4/deploy/upgrade.yaml
+    - version: "1.5.6"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.5.6-ocp4.21
+      gitRef: v1.5.6
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.5.6/deploy/upgrade.yaml
+    - version: "1.5.6"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.5.6-ocp4.22
+      gitRef: v1.5.6
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.5.6/deploy/upgrade.yaml
+    - version: "1.5.7"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.5.7-ocp4.21
+      gitRef: v1.5.7
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.5.7/deploy/upgrade.yaml
+    - version: "1.5.7"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.5.7-ocp4.22
+      gitRef: v1.5.7
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.5.7/deploy/upgrade.yaml
+    - version: "1.5.8"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.5.8-ocp4.21
+      gitRef: v1.5.8
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.5.8/deploy/upgrade.yaml
+    - version: "1.5.8"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.5.8-ocp4.22
+      gitRef: v1.5.8
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.5.8/deploy/upgrade.yaml
+    - version: "1.5.9"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.5.9-ocp4.21
+      gitRef: v1.5.9
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.5.9/deploy/upgrade.yaml
+    - version: "1.5.9"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.5.9-ocp4.22
+      gitRef: v1.5.9
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.5.9/deploy/upgrade.yaml
+    - version: "1.5.10"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.5.10-ocp4.21
+      gitRef: v1.5.10
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.5.10/deploy/upgrade.yaml
+    - version: "1.5.10"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.5.10-ocp4.22
+      gitRef: v1.5.10
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.5.10/deploy/upgrade.yaml
+    - version: "1.5.11"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.5.11-ocp4.21
+      gitRef: v1.5.11
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.5.11/deploy/upgrade.yaml
+    - version: "1.5.11"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.5.11-ocp4.22
+      gitRef: v1.5.11
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.5.11/deploy/upgrade.yaml
+    - version: "1.5.12"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.5.12-ocp4.21
+      gitRef: v1.5.12
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.5.12/deploy/upgrade.yaml
+    - version: "1.5.12"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.5.12-ocp4.22
+      gitRef: v1.5.12
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.5.12/deploy/upgrade.yaml
+    - version: "1.5.13"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.5.13-ocp4.21
+      gitRef: v1.5.13
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.5.13/deploy/upgrade.yaml
+    - version: "1.5.13"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.5.13-ocp4.22
+      gitRef: v1.5.13
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.5.13/deploy/upgrade.yaml
+    - version: "1.5.14"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.5.14-ocp4.21
+      gitRef: v1.5.14
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.5.14/deploy/upgrade.yaml
+    - version: "1.5.14"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.5.14-ocp4.22
+      gitRef: v1.5.14
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.5.14/deploy/upgrade.yaml
+    - version: "1.5.15"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.5.15-ocp4.21
+      gitRef: v1.5.15
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.5.15/deploy/upgrade.yaml
+    - version: "1.5.15"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.5.15-ocp4.22
+      gitRef: v1.5.15
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.5.15/deploy/upgrade.yaml
+    - version: "1.5.16"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.5.16-ocp4.21
+      gitRef: v1.5.16
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.5.16/deploy/upgrade.yaml
+    - version: "1.5.16"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.5.16-ocp4.22
+      gitRef: v1.5.16
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.5.16/deploy/upgrade.yaml
+    - version: "1.5.17"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.5.17-ocp4.21
+      gitRef: v1.5.17
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.5.17/deploy/upgrade.yaml
+    - version: "1.5.17"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.5.17-ocp4.22
+      gitRef: v1.5.17
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.5.17/deploy/upgrade.yaml
+    - version: "1.5.18"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.5.18-ocp4.21
+      gitRef: v1.5.18
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.5.18/deploy/upgrade.yaml
+    - version: "1.5.18"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.5.18-ocp4.22
+      gitRef: v1.5.18
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.5.18/deploy/upgrade.yaml
+    - version: "1.5.19"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.5.19-ocp4.21
+      gitRef: v1.5.19
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.5.19/deploy/upgrade.yaml
+    - version: "1.5.19"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.5.19-ocp4.22
+      gitRef: v1.5.19
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.5.19/deploy/upgrade.yaml
+    - version: "1.5.20"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.5.20-ocp4.21
+      gitRef: v1.5.20
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.5.20/deploy/upgrade.yaml
+    - version: "1.5.20"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.5.20-ocp4.22
+      gitRef: v1.5.20
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.5.20/deploy/upgrade.yaml
+    - version: "1.5.21"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.5.21-ocp4.21
+      gitRef: v1.5.21
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.5.21/deploy/upgrade.yaml
+    - version: "1.5.21"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.5.21-ocp4.22
+      gitRef: v1.5.21
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.5.21/deploy/upgrade.yaml
+    - version: "1.5.22"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.5.22-ocp4.21
+      gitRef: v1.5.22
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.5.22/deploy/upgrade.yaml
+    - version: "1.5.22"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.5.22-ocp4.22
+      gitRef: v1.5.22
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.5.22/deploy/upgrade.yaml
+    - version: "1.5.23"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.5.23-ocp4.21
+      gitRef: v1.5.23
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.5.23/deploy/upgrade.yaml
+    - version: "1.5.23"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.5.23-ocp4.22
+      gitRef: v1.5.23
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.5.23/deploy/upgrade.yaml
+    - version: "1.5.24"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.5.24-ocp4.21
+      gitRef: v1.5.24
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.5.24/deploy/upgrade.yaml
+    - version: "1.5.24"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.5.24-ocp4.22
+      gitRef: v1.5.24
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.5.24/deploy/upgrade.yaml
+    - version: "1.5.25"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.5.25-ocp4.21
+      gitRef: v1.5.25
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.5.25/deploy/upgrade.yaml
+    - version: "1.5.25"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.5.25-ocp4.22
+      gitRef: v1.5.25
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.5.25/deploy/upgrade.yaml
+    - version: "1.5.26"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.5.26-ocp4.21
+      gitRef: v1.5.26
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.5.26/deploy/upgrade.yaml
+    - version: "1.5.26"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.5.26-ocp4.22
+      gitRef: v1.5.26
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.5.26/deploy/upgrade.yaml
+    - version: "1.5.27"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.5.27-ocp4.21
+      gitRef: v1.5.27
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.5.27/deploy/upgrade.yaml
+    - version: "1.5.27"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.5.27-ocp4.22
+      gitRef: v1.5.27
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.5.27/deploy/upgrade.yaml
+    - version: "1.6.0"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.6.0-ocp4.21
+      gitRef: v1.6.0
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.6.0/deploy/upgrade.yaml
+    - version: "1.6.0"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.6.0-ocp4.22
+      gitRef: v1.6.0
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.6.0/deploy/upgrade.yaml
+    - version: "1.6.1"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.6.1-ocp4.21
+      gitRef: v1.6.1
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.6.1/deploy/upgrade.yaml
+    - version: "1.6.1"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.6.1-ocp4.22
+      gitRef: v1.6.1
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.6.1/deploy/upgrade.yaml
+    - version: "1.6.2"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.6.2-ocp4.21
+      gitRef: v1.6.2
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.6.2/deploy/upgrade.yaml
+    - version: "1.6.2"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.6.2-ocp4.22
+      gitRef: v1.6.2
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.6.2/deploy/upgrade.yaml
+    - version: "1.6.3"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.6.3-ocp4.21
+      gitRef: v1.6.3
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.6.3/deploy/upgrade.yaml
+    - version: "1.6.3"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.6.3-ocp4.22
+      gitRef: v1.6.3
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.6.3/deploy/upgrade.yaml
+    - version: "1.7.0"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.7.0-ocp4.21
+      gitRef: v1.7.0
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.7.0/deploy/upgrade.yaml
+    - version: "1.7.0"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.7.0-ocp4.22
+      gitRef: v1.7.0
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.7.0/deploy/upgrade.yaml

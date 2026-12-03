@@ -276,7 +276,7 @@ if $PREVIEW || [[ -z "$COMMIT" ]]; then
 fi
 
 URL="https://raw.githubusercontent.com/openshift-community-tools/$REPO/$COMMIT/$BUNDLE_PATH"
-printf '\nCatalog rows: add them at the top of %s spec.versions in catalog/community.yaml.\n\n' "$TOOL"
+printf '\nCatalog rows: add them at the top of spec.versions in catalog/tools/%s.yaml and run scripts/gen-catalog.py.\n\n' "$TOOL"
 for minor in "${MINORS[@]}"; do
   cat <<ROW
     - version: "$VERSION"
@@ -292,10 +292,11 @@ done
 cat <<NEXT
 
 Next:
-  1. Before tagging, add the rows on a storefront branch and run
+  1. Before tagging, add the rows to catalog/tools/$TOOL.yaml on a storefront branch, run
+     scripts/gen-catalog.py   (regenerates catalog/community.yaml)
      yarn security-check --strict --local-bundles   (reads this bundle from .cache/oct-bundles)
      and mark the declaration reviewed if it asks to (yarn security-check --mark-reviewed $TOOL).
   2. Tag v$VERSION on $COMMIT (annotated) and push the tag: git push origin v$VERSION
      curl -fsSL $URL | sha256sum   must print $SHA
-  3. Open the storefront pull request with the rows. CI checks the tag names that commit and the file's sha256.
+  3. Open the storefront pull request with the tool file and the regenerated community.yaml. CI checks the tag names that commit and the file's sha256.
 NEXT

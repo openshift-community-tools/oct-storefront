@@ -1,0 +1,105 @@
+apiVersion: communitytools.io/v1alpha1
+kind: CommunityTool
+metadata:
+  name: oct-network-vlan
+spec:
+  displayName: Network VLAN
+  description: >-
+    Create VLAN networks for VMs and pods. Supports Linux bridge NADs and
+    OVN ClusterUserDefinedNetworks with localnet topology.
+  category: network
+  source: community
+  git: https://github.com/openshift-community-tools/oct-network-vlan
+  consolePlugin: oct-network-vlan
+  href: /community-tools/network/vlan
+  icon: tiles/oct-network-vlan.svg
+  defaultChannel: stable
+  channels:
+    stable: {}
+  validatedOn:
+    - "4.21"
+    - "4.22"
+  minOpenShift: "4.21"
+  security:
+    schema: 1
+    level: plugin
+    summary: Browser-only. Creates VLAN networks (ClusterUserDefinedNetworks, NetworkAttachmentDefinitions and their namespaces) with your own permissions; can install the NMState operator if it is missing.
+    network: { ingress: console-only, networkPolicy: true }
+    privileged:
+      scc: []
+      hostAccess: []
+      runtimeCreates:
+        - { kind: ClusterUserDefinedNetwork, name: per VLAN, cleanup: Deleted from the page., why: The VLAN network (cluster-scoped); created with your permissions. }
+        - { kind: Subscription, name: kubernetes-nmstate-operator, why: Installs the NMState operator when it is missing. }
+    secrets: { access: none }
+  versions:
+    - version: "1.0.0"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-network-vlan:1.0.0-ocp4.21
+      gitRef: v1.0.0
+    - version: "1.0.0"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-network-vlan:1.0.0-ocp4.22
+      gitRef: v1.0.0
+    - version: "1.1.0"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-network-vlan:1.1.0-ocp4.21
+      gitRef: v1.1.0
+    - version: "1.1.0"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-network-vlan:1.1.0-ocp4.22
+      gitRef: v1.1.0
+    - version: "1.1.2"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-network-vlan:1.1.2-ocp4.21
+      gitRef: v1.1.2
+    - version: "1.1.2"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-network-vlan:1.1.2-ocp4.22
+      gitRef: v1.1.2
+    - version: "1.1.3"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-network-vlan:1.1.3-ocp4.21
+      gitRef: v1.1.3
+    - version: "1.1.3"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-network-vlan:1.1.3-ocp4.22
+      gitRef: v1.1.3
+    - version: "1.1.4"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-network-vlan:1.1.4-ocp4.21
+      gitRef: v1.1.4
+    - version: "1.1.4"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-network-vlan:1.1.4-ocp4.22
+      gitRef: v1.1.4
+    - version: "1.1.5"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-network-vlan:1.1.5-ocp4.21
+      gitRef: v1.1.5
+    - version: "1.1.5"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-network-vlan:1.1.5-ocp4.22
+      gitRef: v1.1.5
+    - version: "1.2.0"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-network-vlan:1.2.0-ocp4.21
+      gitRef: v1.2.0
+    - version: "1.2.0"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-network-vlan:1.2.0-ocp4.22
+      gitRef: v1.2.0

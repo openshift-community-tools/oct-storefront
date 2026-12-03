@@ -1,0 +1,40 @@
+apiVersion: communitytools.io/v1alpha1
+kind: CommunityTool
+metadata:
+  name: oct-hello-world
+spec:
+  displayName: Hello World
+  description: >-
+    OCT Hello World template extension. Fork this repo to create your own
+    OpenShift Community Tools module. Community project, not officially
+    supported by Red Hat.
+  category: management
+  source: community
+  git: https://github.com/openshift-community-tools/oct-hello-world
+  consolePlugin: oct-hello-world
+  href: /community-tools/management/hello-world
+  icon: tiles/oct-hello-world.svg
+  defaultChannel: stable
+  channels:
+    stable: {}
+  validatedOn:
+    - "4.21"
+    - "4.22"
+  minOpenShift: "4.21"
+  security:
+    schema: 1
+    level: plugin
+    summary: Example console page. No backend, no API access, no RBAC.
+    network: { ingress: console-only, networkPolicy: true }
+    secrets: { access: none }
+  versions:
+    - version: "1.0.0"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-hello-world:1.0.0-ocp4.21
+      gitRef: v1.0.0
+    - version: "1.0.0"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-hello-world:1.0.0-ocp4.22
+      gitRef: v1.0.0

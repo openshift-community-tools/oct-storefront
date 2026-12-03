@@ -2,6 +2,8 @@
  * scripts/validate-catalog.sh against fixture catalogs: each test copies the files the
  * script reads into a temporary repository, edits catalog/community.yaml, and runs the
  * copy offline (--skip-registry). Needs python3 with PyYAML, like the script.
+ * community.yaml is generated from catalog/tools/ (scripts/gen-catalog.py); a fixture
+ * that edits it directly runs with --skip-gen-check.
  */
 import { spawnSync } from 'child_process';
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
@@ -13,6 +15,7 @@ const ROOT = join(__dirname, '..', '..');
 const FILES = [
   'scripts/validate-catalog.sh',
   'scripts/gen-upgrade-yaml.py',
+  'scripts/gen-catalog.py',
   'catalog',
   'deploy/install.yaml',
   'deploy/upgrade.yaml',
@@ -41,6 +44,9 @@ function fixture(edit: (catalog: string) => string = (c) => c): string {
 }
 
 function run(dir: string, ...args: string[]) {
+  // A community.yaml edited in place no longer matches catalog/tools/: skip only that check.
+  const edited = readFileSync(join(dir, 'catalog', 'community.yaml'), 'utf8') !== readFileSync(join(ROOT, 'catalog', 'community.yaml'), 'utf8');
+  if (edited) args.push('--skip-gen-check');
   const r = spawnSync('bash', [join(dir, 'scripts', 'validate-catalog.sh'), '--skip-registry', ...args], { cwd: dir, encoding: 'utf8' });
   // Strip colours so assertions read plainly.
   return { code: r.status, out: (r.stdout + r.stderr).replace(/\x1b\[[0-9;]*m/g, '') };
@@ -70,8 +76,111 @@ spec:
 describe('validate-catalog.sh', () => {
   it('passes on the real catalog (storefront rows at their tags)', () => {
     const r = run(fixture());
+    expect(r.out).toContain('OK:    catalog/community.yaml matches catalog/tools/');
     expect(r.out).toContain('All checks passed');
     expect(r.code).toBe(0);
+  });
+
+  describe('generated catalog (catalog/tools/<id>.yaml)', () => {
+    const toolFile = (dir: string, id: string) => join(dir, 'catalog', 'tools', `${id}.yaml`);
+    const regenerate = (dir: string, ...args: string[]) => spawnSync('python3', [join(dir, 'scripts', 'gen-catalog.py'), ...args], { cwd: dir, encoding: 'utf8' });
+    const rename = (dir: string) => writeFileSync(toolFile(dir, 'oct-hello-world'), readFileSync(toolFile(dir, 'oct-hello-world'), 'utf8').replace(/displayName: .*/, 'displayName: Renamed'));
+    /** validate-catalog.sh with the generated-catalog check on, even for an edited community.yaml. */
+    const validate = (dir: string) => {
+      const r = spawnSync('bash', [join(dir, 'scripts', 'validate-catalog.sh'), '--skip-registry'], { cwd: dir, encoding: 'utf8' });
+      return { code: r.status, out: (r.stdout + r.stderr).replace(/\x1b\[[0-9;]*m/g, '') };
+    };
+    const catalog = (dir: string) => join(dir, 'catalog', 'community.yaml');
+
+    it('fails when a tool file changed and community.yaml was not regenerated', () => {
+      const dir = fixture();
+      rename(dir);
+      const r = run(dir);
+      expect(r.out).toContain('ERROR: catalog/community.yaml is out of date with catalog/tools/ or a tool file is invalid (run scripts/gen-catalog.py)');
+      expect(r.code).toBe(1);
+    });
+
+    it('passes once community.yaml is regenerated, and regenerating again changes nothing', () => {
+      const dir = fixture();
+      rename(dir);
+      expect(regenerate(dir).status).toBe(0);
+      const once = readFileSync(join(dir, 'catalog', 'community.yaml'), 'utf8');
+      expect(once).toContain('displayName: Renamed');
+      expect(regenerate(dir, '--check').status).toBe(0);
+      expect(regenerate(dir).status).toBe(0);
+      expect(readFileSync(join(dir, 'catalog', 'community.yaml'), 'utf8')).toBe(once);
+      const r = validate(dir);
+      expect(r.out).toContain('matches catalog/tools/');
+      expect(r.code).toBe(0);
+    });
+
+    it('fails when community.yaml is edited by hand, and --check says what to run', () => {
+      const dir = fixture();
+      writeFileSync(catalog(dir), readFileSync(catalog(dir), 'utf8').replace('displayName: Hello World', 'displayName: Edited'));
+      const r = validate(dir);
+      expect(r.out).toContain('ERROR: catalog/community.yaml is out of date with catalog/tools/ or a tool file is invalid (run scripts/gen-catalog.py)');
+      expect(r.out).toContain('catalog/community.yaml is out of date; run scripts/gen-catalog.py');
+      expect(r.out).toContain('+  displayName: Hello World');
+      expect(r.code).toBe(1);
+    });
+
+    it('compares bytes: a CRLF community.yaml is out of date, and a CRLF tool file is refused', () => {
+      const dir = fixture();
+      const lf = readFileSync(catalog(dir), 'utf8');
+      writeFileSync(catalog(dir), lf.replace(/\n/g, '\r\n'));
+      expect(regenerate(dir, '--check').status).toBe(1);
+      writeFileSync(catalog(dir), lf);
+      writeFileSync(toolFile(dir, 'oct-hello-world'), readFileSync(toolFile(dir, 'oct-hello-world'), 'utf8').replace(/\n/g, '\r\n'));
+      const r = regenerate(dir);
+      expect(r.stderr).toContain('catalog/tools/oct-hello-world.yaml: use LF line endings');
+      expect(r.status).toBe(1);
+    });
+
+    it('refuses duplicate keys and names the file on a YAML error', () => {
+      const dir = fixture();
+      const text = readFileSync(toolFile(dir, 'oct-hello-world'), 'utf8');
+      writeFileSync(toolFile(dir, 'oct-hello-world'), text.replace('spec:\n', 'spec:\n  category: x\n  category: y\n'));
+      let r = regenerate(dir);
+      expect(r.stderr).toMatch(/^catalog\/tools\/oct-hello-world\.yaml: .*duplicate key 'category'/s);
+      expect(r.stderr).not.toContain('Traceback');
+      writeFileSync(toolFile(dir, 'oct-hello-world'), `${text}  bad: [unclosed\n`);
+      r = regenerate(dir);
+      expect(r.stderr).toMatch(/^catalog\/tools\/oct-hello-world\.yaml: /);
+      expect(r.stderr).not.toContain('Traceback');
+      expect(r.status).toBe(1);
+    });
+
+    it('refuses unknown arguments instead of writing', () => {
+      const dir = fixture();
+      rename(dir);
+      const before = readFileSync(catalog(dir), 'utf8');
+      const r = regenerate(dir, '--chek');
+      expect(r.stderr).toContain('usage: scripts/gen-catalog.py [--check]');
+      expect(r.status).toBe(1);
+      expect(readFileSync(catalog(dir), 'utf8')).toBe(before);
+    });
+
+    it('orders tools by id, not by file name', () => {
+      const dir = fixture();
+      writeFileSync(toolFile(dir, 'oct-hello'), readFileSync(toolFile(dir, 'oct-hello-world'), 'utf8').replace('name: oct-hello-world', 'name: oct-hello'));
+      expect(regenerate(dir).status).toBe(0);
+      const names = [...readFileSync(catalog(dir), 'utf8').matchAll(/^  name: (\S+)$/gm)].map((m) => m[1]);
+      expect(names.indexOf('oct-hello')).toBe(names.indexOf('oct-hello-world') - 1);
+    });
+
+    it('refuses a tool file not named after its tool, or holding more than one document', () => {
+      const dir = fixture();
+      const text = readFileSync(toolFile(dir, 'oct-hello-world'), 'utf8');
+      writeFileSync(toolFile(dir, 'oct-hello'), text);
+      expect(regenerate(dir).stderr).toContain("catalog/tools/oct-hello.yaml: metadata.name is 'oct-hello-world'");
+      rmSync(toolFile(dir, 'oct-hello'));
+      writeFileSync(toolFile(dir, 'oct-hello-world'), `${text}---
+${text}`);
+      const r = regenerate(dir);
+      expect(r.stderr).toContain('catalog/tools/oct-hello-world.yaml: must hold exactly one document');
+      expect(r.status).toBe(1);
+      expect(run(dir).code).toBe(1);
+    });
   });
 
   it('runs every check when catalog fields contain quotes, and never executes them', () => {
@@ -157,6 +266,17 @@ describe('validate-catalog.sh', () => {
     writeFileSync(upgrade, `${readFileSync(upgrade, 'utf8')}---\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata: { name: x }\n`);
     const r = run(dir);
     expect(r.out).toContain('ERROR: deploy/upgrade.yaml has kinds older storefronts cannot apply when they update themselves: NetworkPolicy (storefront 1.6.0)');
+    expect(r.code).toBe(1);
+  });
+
+  it("fails when deploy/install.yaml's cache ConfigMap carries a catalog copy", () => {
+    const dir = fixture();
+    const install = join(dir, 'deploy', 'install.yaml');
+    const text = readFileSync(install, 'utf8');
+    expect(text).toMatch(/name: community-tools-cache\n[\s\S]*?data: \{\}\n---/);
+    writeFileSync(install, text.replace(/(name: community-tools-cache\n[\s\S]*?)data: \{\}\n/, '$1data:\n  community.yaml: |\n    kind: CommunityTool\n  sync.json: "{}"\n'));
+    const r = run(dir);
+    expect(r.out).toContain("ERROR: deploy/install.yaml's community-tools-cache ConfigMap sets community.yaml sync.json");
     expect(r.code).toBe(1);
   });
 

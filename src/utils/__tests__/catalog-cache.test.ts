@@ -288,6 +288,16 @@ describe('ensureCacheSeeded (F-12)', () => {
     expect(k8sPatch).toHaveBeenCalledTimes(1);
   });
 
+  it('seeds the empty ConfigMap deploy/install.yaml creates (no data field) on the first hub load', async () => {
+    getMock.mockResolvedValue({ metadata: { name: 'community-tools-cache' } });
+    await ensureCacheSeeded();
+    const [op] = patchOps(0) as unknown as { op: string; path: string; value: Record<string, string> }[];
+    expect(op).toMatchObject({ op: 'add', path: '/data' });
+    expect(op.value['bundled-version']).toBe(STOREFRONT_VERSION);
+    expect(op.value['community.yaml']).toContain('kind: CommunityTool');
+    expect(JSON.parse(op.value['sync.json']).source).toBe('bundled');
+  });
+
   it('seeds an empty cache the first time', async () => {
     cache({});
     await ensureCacheSeeded();

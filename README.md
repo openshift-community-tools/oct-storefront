@@ -24,7 +24,7 @@ Then:
 
 This apply installs **only** the storefront. It does **not** install `oct-baremetal` or `oct-network-bond`.
 
-Apply refreshes **catalog YAML** in ConfigMap `community-tools-cache` (tile names, versions, Banner, `spec.icon` keys). **Plugin code** (Choose version, tile icons, copy) lives in the webpack image and changes only when the Deployment **image tag** in `install.yaml` changes. Keep `imagePullPolicy` IfNotPresent. Do not retag the only install tag to ship new JS — bump storefront semver and point `install.yaml` at a new combined tag (for example `1.2.3-ocp4.22`). A catalog-only commit shows new **tiles** after apply, not new storefront **chrome**.
+Apply creates ConfigMap `community-tools-cache` empty: the storefront seeds it on the first hub load from the catalog bundled in its image and refreshes it from the public catalog, so re-applying never changes the tile list. **Plugin code** (Choose version, tile icons, copy) lives in the webpack image and changes only when the Deployment **image tag** in `install.yaml` changes. Keep `imagePullPolicy` IfNotPresent. Do not retag the only install tag to ship new JS — bump storefront semver and point `install.yaml` at a new combined tag (for example `1.2.3-ocp4.22`). A catalog-only commit reaches clusters through the public catalog once it is seeded (within the 1 h sync), not through apply, and never changes storefront **chrome**.
 
 ## Architecture
 
@@ -43,7 +43,7 @@ Navigation uses `useNavigate` from `react-router-dom-v5-compat` (React Router v6
 2. Publish **public** container images whose tags are `<semver>-ocp<major.minor>` (for example `:1.1.0-ocp4.22`) **and the matching `-ocp4.21` tag**. List those exact tags on `spec.versions[].image`. Always publish both OpenShift minors (same digest if bits match). Do not catalog `:1.1.0` if only `:4.22` exists. Bare `:4.22` / `:1.1.0` may stay as extra aliases.
 3. Set `spec.href` to a route from the extension `console-extensions.json`. If Add needs more than Namespace/Deployment/Service/ConsolePlugin, put the full YAML in `catalog/deploy/oct-<name>.yaml` — including **every required PVC** (created before Deployments). Omit PVC `storageClassName` to use the cluster default; Add lets the installer pick a StorageClass. Optional CommunityTool `spec.storageClassName` or PVC annotation `communitytools.io/storage-class`.
 4. **Bare Metal Hosts:** Add checks Metal3 `watchAllNamespaces` and can enable it with the user’s console credentials (recommended switch). Inventory warns if it is still false and hosts sit outside `openshift-machine-api`.
-5. Open a PR against [`catalog/community.yaml`](catalog/community.yaml) in this repo. Ship an original tile SVG in `src/assets/tiles/`, register it in `src/utils/tile-icons.ts`, and set `spec.icon` (same value in `deploy/install.yaml`).
+5. Open a PR in this repo that adds your tool's file, `catalog/tools/oct-<name>.yaml`, and the regenerated [`catalog/community.yaml`](catalog/community.yaml) (`python3 scripts/gen-catalog.py`; never edit `community.yaml` by hand). Ship an original tile SVG in `src/assets/tiles/`, register it in `src/utils/tile-icons.ts`, and set `spec.icon` in your tool's file.
 
 **Add can succeed while the plugin never becomes Ready** (Open then 404s). Confirm the plugin Deployment is Running. Canonical checklist: [docs/extension-standard.md](docs/extension-standard.md).
 
