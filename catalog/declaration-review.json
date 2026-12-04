@@ -12,6 +12,8 @@
     "oct-odf-macvlans": "sha256:8f7e0cbcb1242be02e3f0fbc34c61a5359bb83ac31edc738b1be27e8a87f0482",
     "oct-shift-on-shift-virt": "sha256:ae88e48630ae903b75241f80de143a73a2dcd107d3cb8d5e7b9d3ebd6be377b9",
     "oct-storage-bench": "sha256:dec87bb697b867b4b38c063fa696cab549c25f2ff9eae13af4239c7c99fdc123",
+    "oct-storage-bench deploy/bundle.yaml@v0.2.2": "sha256:e4db4ae296e21bd662835ee6dcafca4b1441286032c2a0b0a7f4f55525083814",
+    "oct-storage-bench deploy/bundle.yaml@v0.2.1": "sha256:dec87bb697b867b4b38c063fa696cab549c25f2ff9eae13af4239c7c99fdc123",
     "oct-storefront deploy/upgrade.yaml": "sha256:4464788ce44907eb94207a9744608e58fdbecf390c911453eff3807dd6af221a",
     "oct-windows-builder": "sha256:695040715d2aaf2a285d96896aa8588932a517205fa19fdf02b93c499b15b8a8"
   }

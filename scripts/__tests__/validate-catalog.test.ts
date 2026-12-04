@@ -242,8 +242,9 @@ ${text}`);
 
     it('prints one line per tool whose rows bring their own manifest, without the storefront', () => {
       const r = run(fixture(addSbRows(own)));
-      // 0.2.1 (published) and 9.9.9 (the fixture) bring their own bundle.
-      expect(r.out).toContain('OK:    oct-storage-bench: 2 version(s) up to 9.9.9 bring their own manifest (security-check checks module-owned bundles)');
+      // The published module releases plus 9.9.9 (the fixture) bring their own bundle; the count
+      // grows with every release, so only the newest version is fixed here.
+      expect(r.out).toMatch(/OK: {4}oct-storage-bench: \d+ version\(s\) up to 9\.9\.9 bring their own manifest \(security-check checks module-owned bundles\)/);
       expect(r.out).not.toMatch(/oct-storefront: \d+ version\(s\) up to/);
       expect(r.code).toBe(0);
     });

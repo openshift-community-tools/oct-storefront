@@ -26,7 +26,7 @@ spec:
   security:
     schema: 1
     level: privileged
-    summary: Runs FIO and RADOS storage benchmarks as Jobs on the StorageClass or Ceph pool you choose, and shows the results. FIO runs in its own namespace, RADOS in openshift-storage; every request is checked with the caller's own permissions.
+    summary: Runs FIO and RADOS storage benchmarks as Jobs on the StorageClass or Ceph pool you choose, and shows the results. FIO runs in its own namespace on any cluster. RADOS runs in openshift-storage (ODF) and reads the Ceph admin keyring there; from 0.2.2 the first RADOS run grants that access with the starting admin's own token (a RoleBinding created at runtime). Every request is checked with the caller's own permissions.
     backend:
       services: [benchmark-runner]
       auth: ssar
@@ -35,16 +35,40 @@ spec:
     network: { ingress: console-only, networkPolicy: true, routes: [], egress: [] }
     rbac:
       rules:
-        - { apiGroups: [batch], resources: [jobs], verbs: [get, create, delete], why: "Run benchmark Jobs and clean them up: FIO in its own namespace, RADOS in openshift-storage so the bench pods get the Ceph network (Multus). Rated privileged in openshift-storage, a platform namespace." }
+        - { apiGroups: [batch], resources: [jobs], verbs: [get, create, delete], why: "Run benchmark Jobs and clean them up: FIO in its own namespace, RADOS in openshift-storage so the bench pods get the Ceph network (Multus). Everything in openshift-storage comes from ClusterRole oct-storage-bench-rados (0.2.2 and later), which the bundle doesn't bind: only the RoleBinding the first RADOS run creates there grants it (see privileged.runtimeCreates), so the review rates it as cluster-wide; up to 0.2.1 it was a Role in openshift-storage. Privileged either way: openshift-storage is a platform namespace." }
         - { apiGroups: [""], resources: [pods, pods/log], verbs: [get, list], why: "Read benchmark results from the Job pods' logs (list pods, get logs), and the Multus network of the Ceph pods in openshift-storage." }
         - { apiGroups: [""], resources: [persistentvolumeclaims], verbs: [create, delete], why: "Its own namespace: test volumes on the StorageClass being measured." }
-        - { apiGroups: [storage.k8s.io], resources: [storageclasses], verbs: [list], why: "The only cluster-wide access: list StorageClasses to benchmark." }
-        - { apiGroups: [""], resources: [secrets], verbs: [get, create, delete], why: "openshift-storage only: get the Ceph connection details and admin keyring by name (rook-ceph-mon, rook-ceph-admin-keyring, rook-ceph-client.admin, rook-ceph-config); create the per-run Secret ceph-bench-config for the bench pod and delete it by name. It never reads the Secret it creates." }
+        - { apiGroups: [storage.k8s.io], resources: [storageclasses], verbs: [list], why: "The only access the install binds cluster-wide: list StorageClasses to benchmark (and, before the first RADOS run, to detect ODF from its Ceph StorageClasses)." }
+        - { apiGroups: [""], resources: [secrets], verbs: [get, create, delete], why: "openshift-storage only, once the RADOS access is granted there: get by name the Ceph connection details and the Ceph admin keyring (rook-ceph-mon, rook-ceph-admin-keyring, rook-ceph-client.admin, rook-ceph-config). The admin keyring gives full control of the Ceph cluster; the bench pod uses it for rados bench. Create the per-run Secret ceph-bench-config for the bench pod and delete it by name; it never reads the Secret it creates. The derived profile doesn't flag this read because the Secrets are named in a ClusterRole, so it is declared here." }
         - { apiGroups: [""], resources: [configmaps], verbs: [get, create, update, delete], why: "Its own namespace: saved results (sb-bench-results). openshift-storage: get the Ceph monitor endpoints (rook-ceph-mon-endpoints), and delete by name the ceph-bench-config ConfigMap versions up to 0.1.2 left behind." }
         - { apiGroups: [ceph.rook.io], resources: [cephblockpools], verbs: [get, create, delete], why: "openshift-storage only: a temporary pool for RADOS benchmarks." }
         - { apiGroups: [ocs.openshift.io], resources: [storageclusters], verbs: [list], why: "openshift-storage only: detect ODF." }
-    secrets: { access: namespaced, why: "Ceph credentials for RADOS benchmarks, by name, in openshift-storage only; the review rates that as privileged because it is a platform namespace." }
+    privileged:
+      scc: []
+      hostAccess: []
+      runtimeCreates:
+        - { kind: RoleBinding, name: oct-storage-bench-rados, cleanup: "Deleted with the namespace oct-storage-bench (owner reference). One without that owner (made by hand, by 0.2.1 or earlier, or by a user who couldn't read the namespace) is deleted on uninstall with: oc delete rolebinding oct-storage-bench-rados -n openshift-storage", why: "0.2.2 and later: in openshift-storage (CEPH_NAMESPACE), on the first RADOS run, with the token of the user who starts it. It binds ClusterRole oct-storage-bench-rados to the benchmark-runner ServiceAccount, which gives it read access to the named Ceph Secrets there, including the Ceph admin keyring (rook-ceph-admin-keyring, rook-ceph-client.admin), and lets it create Jobs, CephBlockPools and the per-run Secret there. Not in the bundle because openshift-storage exists only with ODF, so the install works without ODF. Only someone who may grant those rules there (for example a cluster admin) can create it; anyone else gets the oc create rolebinding command for an admin." }
+        - { kind: CephBlockPool, name: "the test pool named in the RADOS form (must start with bench-)", cleanup: "Deleted when the run ends, also after a failure or cancel, unless the run asks to keep it (keepPool). A kept pool, or one left by a crash: oc delete cephblockpool <name> -n openshift-storage", why: "In openshift-storage, for each RADOS run: a temporary pool with 32 placement groups and a quota, so the benchmark never writes to a real pool." }
+        - { kind: Job, name: "rados-<timestamp>", cleanup: Deleted when the run ends or is cancelled., why: "In openshift-storage, for each RADOS run: the pod that runs rados bench on the Ceph network." }
+        - { kind: Secret, name: ceph-bench-config, cleanup: "Deleted when the run ends, also after a cancel; it exists only while a RADOS run is in progress.", why: "In openshift-storage, for each RADOS run: ceph.conf and the Ceph admin keyring, which the bench pod mounts as /etc/ceph." }
+    secrets: { access: namespaced, why: "Ceph credentials for RADOS benchmarks, including the Ceph admin keyring, by name, in openshift-storage only: from 0.2.2 once the first RADOS run (or an admin) has bound ClusterRole oct-storage-bench-rados there, up to 0.2.1 through a Role in the bundle. The review rates it as privileged because openshift-storage is a platform namespace." }
   versions:
+    - version: "0.2.2"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-storage-bench:0.2.2-ocp4.21
+      gitRef: v0.2.2
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storage-bench/bd37c392793f4289cb1445e73e16ccbb664af69a/deploy/bundle.yaml
+      deploySHA256: "f350c898a2ca5c44eff4961dd66953246ce59b98c989873df29f7c12b812cbae"
+      minStorefront: "1.7.0"
+    - version: "0.2.2"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-storage-bench:0.2.2-ocp4.22
+      gitRef: v0.2.2
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storage-bench/bd37c392793f4289cb1445e73e16ccbb664af69a/deploy/bundle.yaml
+      deploySHA256: "f350c898a2ca5c44eff4961dd66953246ce59b98c989873df29f7c12b812cbae"
+      minStorefront: "1.7.0"
     - version: "0.2.1"
       channel: stable
       openshift: ["4.21"]
