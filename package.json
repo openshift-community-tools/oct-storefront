@@ -16,6 +16,7 @@
     "verify": "yarn ts-check && yarn check-i18n && yarn check-repo && yarn test && yarn build",
     "test": "vitest run",
     "security-check": "tsx scripts/security-check.ts",
+    "check-module": "tsx scripts/check-module.ts",
     "check-api": "tsx scripts/check-api.ts"
   },
   "devDependencies": {

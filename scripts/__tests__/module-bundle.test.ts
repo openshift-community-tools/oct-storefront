@@ -136,6 +136,13 @@ describe('readModuleURL', () => {
 });
 
 describe('checkModuleBundle', () => {
+  it('refuses a Namespace with a platform or storefront name: a module never creates or owns one', () => {
+    for (const ns of ['openshift-storage', 'kube-system', 'default', 'oct-storefront']) {
+      expect(checkModuleBundle(`${TEXT}\n---\napiVersion: v1\nkind: Namespace\nmetadata: { name: ${ns} }\n`, '1.7.0')).toEqual([
+        `Namespace ${ns} is the platform's or the storefront's: a module never creates or owns one (use its own namespace)`,
+      ]);
+    }
+  });
   it('passes a pinned bundle for storefront 1.7.0 or newer', () => {
     expect(checkModuleBundle(TEXT, '1.7.0')).toEqual([]);
     expect(checkModuleBundle(TEXT, '1.8.2')).toEqual([]);

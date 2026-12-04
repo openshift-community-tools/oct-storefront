@@ -11,7 +11,7 @@
 # container image to tag@sha256 with an anonymous registry lookup (which also proves the
 # image is public), writes the bundle (default deploy/bundle.yaml) and prints its sha256. It
 # copies the bundle to this storefront checkout's .cache/oct-bundles/<sha256>.yaml, for
-# `yarn security-check --local-bundles`.
+# `yarn security-check --local-bundles` (not a --preview bundle, which CI refuses anyway).
 #
 # Catalog rows point at the commit that holds the bundle, so: commit deploy/bundle.yaml
 # alone and run the same command again. When HEAD's deploy/bundle.yaml is exactly what it
@@ -42,6 +42,9 @@
 #   --preview          see above
 
 set -euo pipefail
+# python3 -c runs with the module checkout as its directory: never import from it (a
+# planted re.py). Not -I, which would also drop the user site-packages PyYAML may be in.
+export PYTHONSAFEPATH=1
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 STOREFRONT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -265,9 +268,12 @@ if git remote get-url origin >/dev/null 2>&1; then
   fi
 fi
 
-mkdir -p "$(dirname "$OUT")" "$STOREFRONT_DIR/.cache/oct-bundles"
+mkdir -p "$(dirname "$OUT")"
 cp "$WORK/bundle.yaml" "$OUT"
-cp "$WORK/bundle.yaml" "$STOREFRONT_DIR/.cache/oct-bundles/$SHA.yaml"
+if ! $PREVIEW; then
+  mkdir -p "$STOREFRONT_DIR/.cache/oct-bundles"
+  cp "$WORK/bundle.yaml" "$STOREFRONT_DIR/.cache/oct-bundles/$SHA.yaml"
+fi
 
 if $PREVIEW; then
   if $WARNED; then printf 'PREVIEW: not a release bundle (see the warnings above); CI refuses it.\n\n'

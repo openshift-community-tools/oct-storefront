@@ -129,7 +129,7 @@ const AUTH_READER_ROLE = 'extension-apiserver-authentication-reader';
  * included). A bundle can't redefine one: the cluster keeps or restores the real rules
  * (aggregation, reconciliation), so a binding to it gets the real role.
  */
-function reservedClusterRole(name: string): boolean {
+export function reservedClusterRole(name: string): boolean {
   return name in BUILTIN_ROLE_LEVEL || name.startsWith('system:');
 }
 const WRITE_VERBS = ['create', 'update', 'patch', 'delete', 'deletecollection'];

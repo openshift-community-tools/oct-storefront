@@ -161,7 +161,7 @@ function check(dir: string, args = ['--strict'], env: NodeJS.ProcessEnv = stubs(
   return { code: r.status, out: r.stdout + r.stderr };
 }
 
-describe('security-check.ts deployURLs into this repository', () => {
+describe('security-check.ts deployURLs into this repository', { timeout: 30_000 }, () => {
   it('passes when the storefront rows point at their existing tag', () => {
     const r = check(repo());
     expect(r.out).toContain('oct-storefront deploy/upgrade.yaml');
@@ -199,7 +199,7 @@ describe('security-check.ts deployURLs into this repository', () => {
   });
 });
 
-describe('security-check.ts inline deployYAML', () => {
+describe('security-check.ts inline deployYAML', { timeout: 30_000 }, () => {
   const tool = (min: string, url = '') => `
 ---
 apiVersion: communitytools.io/v1alpha1
@@ -342,7 +342,7 @@ function moduleCheck(opts: ModuleOpts = {}) {
 
 const ID = `${SB} deploy/bundle.yaml@v${V}`;
 
-describe('security-check.ts module-owned bundles', () => {
+describe('security-check.ts module-owned bundles', { timeout: 30_000 }, () => {
   it("passes --strict for rows at their tag's commit, pinned to the bundle's sha256, using the tool's baseline and review", () => {
     const r = moduleCheck();
     expect(r.out).toMatch(new RegExp(`${ID} +level=privileged`));

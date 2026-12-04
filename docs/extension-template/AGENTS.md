@@ -45,6 +45,8 @@ CHECK_REPO_SECURITY=error yarn check-repo    # security patterns as errors
 cd backend && go vet ./... && go test ./...  # if there is a backend
 ```
 
+**Module CI** (tools with a `deploy/`): `.github/workflows/ci.yml` runs on pull requests, pushes to the default branch and `v*` tags, with the job `module-bundle: { uses: openshift-community-tools/oct-storefront/.github/workflows/module-bundle.yml@main, with: { tool: oct-<name> } }`. On pull requests it fails when `deploy/` exceeds `spec.security` (from oct-storefront `catalog/tools/oct-<name>.yaml`, else this repository's draft `catalog/tools/oct-<name>.yaml`) or breaks a module rule; on a `v*` tag it also checks the release bundle. Each failure says whether to change `deploy/` or the declaration (a catalog pull request, merged first). If some manifests are outside `deploy/`, or `deploy/` also has a manual-install copy of the split files, set the job's `sources` input: literal paths, in the order the bundle is rendered in. A high-severity finding the tool really needs: add its key (as the check prints it) to the job's `accept-findings` input in the same pull request, and remove it once the release's catalog pull request has added it to the baseline. That never covers exceeding `spec.security`: widen the declaration in a catalog pull request first. Locally, from a storefront checkout: `yarn check-module --tool oct-<name> --module <this repository>` (add `--tag v<x.y.z>` with the tag checked out).
+
 ## Releasing
 
 Version `<x.y.z>`; `<storefront>` is a clone of your fork of oct-storefront (render and run its checks from the same checkout; you open the catalog pull request from that fork).
@@ -65,7 +67,7 @@ Version `<x.y.z>`; `<storefront>` is a clone of your fork of oct-storefront (ren
 
 4. *(org)* Commit `deploy/bundle.yaml` alone and merge (after a squash merge, the release commit is the squash commit). Never edit the bundle by hand.
 5. Render again with that commit checked out: it prints the two catalog rows (`deployURL` at the commit, `deploySHA256`, `minStorefront: "1.7.0"`).
-6. *(org)* Tag `v<x.y.z>` (annotated) on that commit and push the tag. Never move it; never create a branch with that name. (Steps 5 and 6 work in either order.)
+6. *(org)* Tag `v<x.y.z>` (annotated) on that commit and push the tag. Never move it; never create a branch with that name. (Steps 5 and 6 work in either order.) Module CI on the tag must pass; its job summary shows the bundle's sha256 and the rows.
 7. In your oct-storefront fork's clone, on a branch: paste the rows at the top of `spec.versions` in `catalog/tools/oct-<name>.yaml` (keep the older rows; update `spec.security` if the bundle needs it, as a superset that fits older versions). A new tool also adds its tile icon, `src/assets/tiles/oct-<name>.svg`, registered in `src/utils/tile-icons.ts`. Then:
 
    ```bash

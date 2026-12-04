@@ -39,7 +39,8 @@
  *   - a module-owned row whose tag names another commit, or shares its name with a branch;
  *     whose bytes don't match its deploySHA256; whose bundle breaks the module rules
  *     (checkModuleBundle: minStorefront 1.7.0, appliable kinds, images pinned by digest with
- *     their registry and no image triggers, AUTH_MODE preserved, not a --preview bundle) or
+ *     their registry and no image triggers, no platform Namespace, AUTH_MODE preserved, not a
+ *     --preview bundle) or
  *     whose images don't resolve to the pinned digests (checkModuleImages: on each minor,
  *     the plugin storefront 1.7 runs is the row's image and the bundle's plugin build);
  *     whose tool has no spec.security; or a published release (in the catalog at the merge
@@ -65,7 +66,8 @@ import { canonicalBundle } from '../src/utils/bundle-fingerprint';
 import { CommunityTool, compareSemver, STOREFRONT_VERSION, ToolVersion } from '../src/utils/catalog-types';
 import { KIND_SINCE } from '../src/utils/k8s-models';
 import { parseToolList } from '../src/utils/parse-tools';
-import { deriveProfile, findingKeys, levelRank, parseBundle, SecurityProfile } from '../src/utils/security-profile';
+import { deriveProfile, findingKeys, parseBundle, SecurityProfile } from '../src/utils/security-profile';
+import { declarationMismatches } from '../src/utils/security-spec';
 import { checkModuleBundle, checkModuleImages, firstLine, memo, moduleURLParts, readModuleURL, skopeoDigest } from './module-bundle';
 import { NOT_THIS_REPO, readRepoURL } from './repo-url';
 
@@ -379,15 +381,9 @@ for (const t of tools) {
       } else if (reviewedAs !== fingerprints[b]) {
         declarationDrift.push(`${b}: bundle changed since its declaration was last reviewed`);
       }
-      const listed = new Set((declared.network?.routes || []).map((r) => r.name));
       [profiles[b], ...olderProfiles[b]].forEach((profile, i) => {
         const at = i ? (olderTexts[b] || [])[i - 1].label : b;
-        if (declared.level && levelRank(profile.level) > levelRank(declared.level)) {
-          declarationWarnings.push(`${at}: declares level ${declared.level}, but the bundle needs ${profile.level}`);
-        }
-        profile.routes
-          .filter((r) => !listed.has(r.name))
-          .forEach((r) => declarationWarnings.push(`${at}: Route ${r.name} is not listed in spec.security.network.routes (say why it is needed)`));
+        declarationMismatches(profile, declared).forEach((m) => declarationWarnings.push(`${at}: ${m}`));
       });
     }
   }
