@@ -1,7 +1,9 @@
 # Example catalog entry for a tool with a backend that releases its own bundle
-# (docs/extension-standard.md in oct-storefront). It goes into the storefront, not into
-# your repository: copy it to oct-storefront catalog/tools/oct-<name>.yaml (the file is
-# named after metadata.name), run scripts/gen-catalog.py there, and commit both files.
+# (docs/extension-standard.md in oct-storefront). It goes into the storefront: copy it to
+# oct-storefront catalog/tools/oct-<name>.yaml (the file is named after metadata.name),
+# run scripts/gen-catalog.py there, and commit both files. Until the tool is in the
+# catalog, keep a copy as catalog/tools/oct-<name>.yaml in your repository too: module CI
+# (the storefront's module-bundle workflow) checks deploy/ against its spec.security.
 #
 # A plugin-only tool (no backend, no companions) drops spec.security.backend and rbac,
 # and its rows carry only version, channel, openshift, image and gitRef: for a new tool

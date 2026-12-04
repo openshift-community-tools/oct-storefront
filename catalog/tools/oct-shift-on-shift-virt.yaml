@@ -43,6 +43,11 @@ spec:
       rules:
         - { apiGroups: [""], resources: [namespaces], verbs: [get, list, watch, create, delete], why: "One namespace per nested cluster; only namespaces it created are ever deleted." }
         - { apiGroups: [kubevirt.io, subresources.kubevirt.io], resources: [virtualmachines, virtualmachineinstances], verbs: [get, list, watch, create, update, patch, delete], why: The nested cluster's control-plane and worker VMs and the bastion. }
+        - { apiGroups: [kubevirt.io], resources: [virtualmachines/status, virtualmachineinstances/status], verbs: [get, list, watch, patch], why: "Reads and updates the status of those VMs." }
+        - { apiGroups: [kubevirt.io], resources: [virtualmachines/start, virtualmachines/stop, virtualmachines/restart], verbs: [create], why: "Starts, stops and restarts those VMs." }
+        - { apiGroups: [subresources.kubevirt.io], resources: [virtualmachines/start, virtualmachines/stop, virtualmachines/restart, virtualmachines/addvolume, virtualmachines/removevolume, virtualmachineinstances/removevolume], verbs: [update], why: "Starts, stops and restarts those VMs, and hot-plugs and removes their disks." }
+        - { apiGroups: [subresources.kubevirt.io], resources: [virtualmachineinstances/pause, virtualmachineinstances/unpause], verbs: [create, update], why: "Pauses and unpauses those VMs." }
+        - { apiGroups: [k8s.cni.cncf.io], resources: [ipamclaims/status], verbs: [get, list, watch, create, update, patch], why: "The status of the IP address claims of the VMs on each nested cluster's network." }
         - { apiGroups: [cdi.kubevirt.io, snapshot.storage.k8s.io, storage.k8s.io], resources: [datavolumes, volumeimportsources, storageprofiles, volumesnapshots, volumesnapshotcontents, volumesnapshotclasses, storageclasses], verbs: [get, list, watch, create, update, patch, delete], why: VM disks and the optional nested storage (KubeVirt CSI). }
         - { apiGroups: [k8s.ovn.org, k8s.cni.cncf.io], resources: [clusteruserdefinednetworks, network-attachment-definitions, ipamclaims], verbs: [get, list, watch, create, update, patch, delete], why: A user-defined network per nested cluster. }
         - { apiGroups: [security.openshift.io], resources: [securitycontextconstraints], resourceNames: [anyuid], verbs: [use], why: "Helper pods (HAProxy, DNS) that run as a fixed UID." }

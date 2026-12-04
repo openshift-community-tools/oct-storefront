@@ -99,6 +99,18 @@ jobs:
           go test -run=XXX -fuzz=FuzzSafeJoin -fuzztime=10s ./validate
           go test -run=XXX -fuzz=FuzzDNS1123Label -fuzztime=10s ./validate
 
+  # The reusable module CI workflow (module-bundle.yml), run the way a module calls it, on
+  # the extension template, with this commit's checks, catalog and baseline.
+  module-bundle:
+    name: Module CI self-test (extension template)
+    # Sources mode only: on a tag (workflow_dispatch can run on one) it would run tag mode.
+    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+    uses: ./.github/workflows/module-bundle.yml
+    with:
+      tool: oct-example
+      module-path: docs/extension-template
+      storefront-ref: ${{ github.sha }}
+
   catalog:
     runs-on: ubuntu-latest
     timeout-minutes: 15

@@ -25,7 +25,7 @@ import { join } from 'path';
 import { bundlePluginImage, semverFromImage } from '../src/utils/bundle-check';
 import { compareSemver, imageForRow, openshiftList, ToolVersion } from '../src/utils/catalog-types';
 import { KIND_MODELS, KIND_SINCE } from '../src/utils/k8s-models';
-import { deriveProfile, parseBundle } from '../src/utils/security-profile';
+import { deriveProfile, isProtectedNamespace, parseBundle } from '../src/utils/security-profile';
 
 /** 1.7.0 is the first storefront that converges a whole bundle on Update (D6). */
 export const MODULE_MIN_STOREFRONT = '1.7.0';
@@ -43,6 +43,7 @@ const COMMIT = /^[0-9a-f]{40}$/;
 const RELEASE_TAG = /^v\d+\.\d+\.\d+$/;
 const SHA256 = /^[0-9a-f]{64}$/;
 const PINNED = /^[^@\s]+:[^@/:\s]+@sha256:[0-9a-f]{64}$/;
+const TAGGED = /^[^@\s]+:[^@/:\s]+$/;
 
 const has = (o: object, k: string) => Object.prototype.hasOwnProperty.call(o, k);
 
@@ -204,13 +205,16 @@ function namesRegistry(ref: string): boolean {
  * What a module bundle breaks of the rules for module-owned rows (each a hard error):
  * not a --preview bundle; minStorefront at least 1.7.0; only kinds the storefront applies,
  * none newer than minStorefront; every image pinned as registry/repo:tag@sha256 (the tag
- * keeps the version readable) and never replaced by an image trigger; AUTH_MODE kept on
+ * keeps the version readable) and never replaced by an image trigger; no Namespace with a
+ * platform or storefront name (isProtectedNamespace); AUTH_MODE kept on
  * update (an env var listed in communitytools.io/preserve-env, not a ConfigMap key the
- * bundle resets).
+ * bundle resets). With `sources`, `text` is the module's deploy/ manifests joined, before
+ * rendering (scripts/check-module.ts): images must then be registry/repo:tag, as the
+ * render script wants them, instead of pinned.
  */
-export function checkModuleBundle(text: string, minStorefront?: string): string[] {
+export function checkModuleBundle(text: string, minStorefront?: string, opts: { sources?: boolean } = {}): string[] {
   const errors: string[] = [];
-  if (text.startsWith(PREVIEW_HEADER)) errors.push('a --preview bundle is not a release bundle (render it again without --preview)');
+  if (!opts.sources && text.startsWith(PREVIEW_HEADER)) errors.push('a --preview bundle is not a release bundle (render it again without --preview)');
   if (!minStorefront || compareSemver(minStorefront, MODULE_MIN_STOREFRONT) < 0) {
     errors.push(`module-owned rows need versions[].minStorefront: "${MODULE_MIN_STOREFRONT}" or newer (the first storefront that converges a whole bundle on Update)`);
   }
@@ -222,8 +226,15 @@ export function checkModuleBundle(text: string, minStorefront?: string): string[
     }
   }
   for (const img of deriveProfile(text).images) {
-    if (!PINNED.test(img.ref)) errors.push(`${img.workload}: image ${img.ref} is not pinned as repo:tag@sha256:<digest> (render the bundle with scripts/render-module-bundle.sh)`);
+    if (opts.sources) {
+      if (!TAGGED.test(img.ref) || img.ref.endsWith(':latest')) {
+        errors.push(`${img.workload}: image ${img.ref} is not repo:tag (a release tag, not :latest; the render script pins it by digest)`);
+      } else if (!namesRegistry(img.ref)) errors.push(`${img.workload}: image ${img.ref} doesn't name its registry (write quay.io/..., docker.io/...)`);
+    } else if (!PINNED.test(img.ref)) errors.push(`${img.workload}: image ${img.ref} is not pinned as repo:tag@sha256:<digest> (render the bundle with scripts/render-module-bundle.sh)`);
     else if (!namesRegistry(img.ref)) errors.push(`${img.workload}: image ${img.ref} doesn't name its registry (write quay.io/..., docker.io/...)`);
+  }
+  for (const d of docs.filter((x) => x.kind === 'Namespace' && isProtectedNamespace(String(x.metadata?.name || '')))) {
+    errors.push(`Namespace ${d.metadata?.name} is the platform's or the storefront's: a module never creates or owns one (use its own namespace)`);
   }
   const authConfigMaps = new Set(docs.filter((d) => d.kind === 'ConfigMap' && d.data && has(d.data, 'AUTH_MODE')).map((d) => d.metadata?.name));
   for (const d of docs) {
@@ -260,7 +271,7 @@ export function checkModuleBundle(text: string, minStorefront?: string): string[
 export function checkModuleImages(
   text: string,
   pluginName: string,
-  row: Pick<ToolVersion, 'version' | 'openshift' | 'image'>,
+  row: Partial<Pick<ToolVersion, 'version' | 'openshift' | 'image'>>,
   resolve: Resolve,
 ): { errors: string[]; unchecked: string[] } {
   const errors: string[] = [];

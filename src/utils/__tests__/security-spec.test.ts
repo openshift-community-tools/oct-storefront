@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { parseSecurity, securityToJson } from '../security-spec';
+import { declarationMismatches, nonResourceRules, parseSecurity, securityToJson, undeclaredPrivileged, undeclaredRules } from '../security-spec';
+import { deriveProfile } from '../security-profile';
+import { load } from 'js-yaml';
 import { mergePublicIntoTool, parseSingleTool, parseToolList, toCommunityYaml, toolFromPublic } from '../parse-tools';
 import { storefrontBlocker } from '../bundle-check';
 
@@ -175,5 +177,75 @@ describe('storefrontBlocker', () => {
     expect(storefrontBlocker('Demo', '1.5.17', '1.5.17')).toBe('');
     expect(storefrontBlocker('Demo', '1.6.0', '1.5.0')).toBe('');
     expect(storefrontBlocker('Demo', '1.5.17', '1.6.0')).toMatch(/needs storefront 1.6.0/);
+  });
+});
+
+describe('declaration comparisons for module CI', () => {
+  const bundle = `apiVersion: v1
+kind: Namespace
+metadata: { name: oct-x }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: { name: x }
+rules:
+  - { apiGroups: [kubevirt.io], resources: [virtualmachines/start], verbs: [update] }
+  - { apiGroups: [""], resources: [secrets], resourceNames: [a, b], verbs: [get] }
+  - { nonResourceURLs: [/metrics], verbs: [get] }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: { name: x }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: x }
+subjects: [{ kind: ServiceAccount, name: x, namespace: oct-x }]
+`;
+  const spec = (rules: string) => parseSecurity(load(`schema: 1\nlevel: cluster-write\nrbac:\n  rules:\n${rules}`))!;
+
+  it('matches subresources as RBAC does, and names by a rule without names or with each name', () => {
+    const p = deriveProfile(bundle);
+    const names = '    - { apiGroups: [""], resources: [secrets], resourceNames: [a], verbs: [get] }\n';
+    // A declared resource doesn't cover its subresources (pods doesn't cover pods/exec).
+    expect(undeclaredRules(p, spec(`    - { apiGroups: [kubevirt.io], resources: [virtualmachines], verbs: [update] }\n${names}`))).toEqual([
+      'ClusterRole/x (cluster-wide): kubevirt.io/virtualmachines/start update',
+      'ClusterRole/x (cluster-wide): core/secrets get b',
+    ]);
+    for (const res of ['virtualmachines/start', 'virtualmachines/*', '"*/start"']) {
+      expect(undeclaredRules(p, spec(`    - { apiGroups: [kubevirt.io], resources: [${res}], verbs: [update] }\n${names}`))).toEqual(['ClusterRole/x (cluster-wide): core/secrets get b']);
+    }
+    expect(undeclaredRules(p, spec('    - { apiGroups: ["*"], resources: ["*"], verbs: ["*"] }\n'))).toEqual([]);
+    // Non-resource URLs can't be declared at all.
+    expect(nonResourceRules(p)).toEqual(['ClusterRole/x (cluster-wide): get on /metrics']);
+  });
+
+  it('reports SCCs and host access that spec.security.privileged does not list', () => {
+    const host = `apiVersion: apps/v1
+kind: Deployment
+metadata: { name: d, namespace: oct-x }
+spec:
+  template:
+    spec:
+      hostNetwork: true
+      containers: [{ name: c, image: quay.io/x/y:1 }]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: { name: scc, namespace: oct-x }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: system:openshift:scc:privileged }
+subjects: [{ kind: ServiceAccount, name: x, namespace: oct-x }]
+`;
+    const p = deriveProfile(`${bundle}---\n${host}`);
+    expect(undeclaredPrivileged(p, { schema: 1 })).toEqual([
+      "uses SCC privileged, which spec.security.privileged.scc doesn't list",
+      "host access hostNetwork (Deployment/d), which spec.security.privileged.hostAccess doesn't list",
+    ]);
+    expect(undeclaredPrivileged(p, { schema: 1, privileged: { scc: ['privileged'], hostAccess: ['hostNetwork'], runtimeCreates: [] } })).toEqual([]);
+  });
+
+  it('reports a level above the declared one and unlisted Routes, as security-check does', () => {
+    const route = 'apiVersion: route.openshift.io/v1\nkind: Route\nmetadata: { name: r, namespace: oct-x }\nspec: { to: { name: s }, tls: {} }\n';
+    const p = deriveProfile(`${bundle}---\n${route}`);
+    expect(declarationMismatches(p, { schema: 1, level: 'cluster-write' })).toEqual(['Route r is not listed in spec.security.network.routes (say why it is needed)']);
+    expect(declarationMismatches(p, { schema: 1, level: 'cluster-write', network: { routes: [{ name: 'r', paths: [] }], egress: [] } })).toEqual([]);
+    expect(declarationMismatches(deriveProfile(bundle), { schema: 1, level: 'namespaced' })).toEqual(['declares level namespaced, but the bundle needs cluster-write']);
   });
 });

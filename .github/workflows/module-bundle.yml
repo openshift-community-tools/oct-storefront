@@ -1,0 +1,119 @@
+# Module CI for OCT extensions that release their own bundle (docs/extension-standard.md,
+# "Module CI"). A module repository calls it from its CI:
+#
+#   on:
+#     pull_request:
+#     push:
+#       branches: [main]
+#       tags: ['v*']
+#   permissions:
+#     contents: read
+#   jobs:
+#     module-bundle:
+#       uses: openshift-community-tools/oct-storefront/.github/workflows/module-bundle.yml@main
+#       with:
+#         tool: oct-example
+#
+# Pull requests and branch pushes: checks deploy/ (tags allowed) against the tool's
+# spec.security and the module rules, so a change that exceeds the declaration fails in
+# the module's pull request, not in the catalog pull request. v* tags: also checks the
+# release bundle (committed, pinned, public, no drift from its sources, the tag's version)
+# and writes its sha256 and catalog rows to the job summary. scripts/check-module.ts does
+# the work, with the storefront's own security code, catalog, baseline and render script.
+#
+# Read-only and needs no secrets, so it is safe for pull requests from forks.
+name: Module bundle
+
+on:
+  workflow_call:
+    inputs:
+      tool:
+        description: Catalog id of the tool (catalog/tools/<tool>.yaml)
+        required: true
+        type: string
+      sources:
+        description: Manifests to check, literal paths relative to module-path separated by spaces (no globs), in the order the bundle is rendered in (default the files the bundle's header lists, then any other deploy/*.yaml)
+        required: false
+        type: string
+        default: ''
+      bundle:
+        description: The release bundle, relative to module-path
+        required: false
+        type: string
+        default: deploy/bundle.yaml
+      storefront-ref:
+        description: The oct-storefront commit, branch or tag whose checks, catalog and baseline to use
+        required: false
+        type: string
+        default: main
+      module-path:
+        description: The module inside the calling repository (the storefront's self-test uses docs/extension-template)
+        required: false
+        type: string
+        default: .
+      accept-findings:
+        description: New high-severity finding keys the module accepts, as the check prints them (<finding-id> <Kind>/<name>), one per line; reported as warnings. Never covers what exceeds spec.security
+        required: false
+        type: string
+        default: ''
+      allow-namespaces:
+        description: Namespaces outside the tool's own that every cluster able to use it has (an operator's namespace the tool requires), separated by spaces
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Module bundle (${{ inputs.tool }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out the module
+        uses: actions/checkout@v4
+        with:
+          path: module
+          persist-credentials: false
+      - name: Check out oct-storefront
+        uses: actions/checkout@v4
+        with:
+          repository: openshift-community-tools/oct-storefront
+          ref: ${{ inputs.storefront-ref }}
+          path: storefront
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Tools (PyYAML and skopeo for the render script and the registry lookups)
+        run: |
+          python3 -c 'import yaml' 2>/dev/null || pip install pyyaml
+          command -v skopeo || (sudo apt-get update && sudo apt-get install -y skopeo)
+      - name: Storefront dependencies
+        working-directory: storefront
+        run: |
+          corepack enable
+          yarn install --immutable
+      - name: Check the module (sources; on a v* tag also the release bundle)
+        working-directory: storefront
+        env:
+          TOOL: ${{ inputs.tool }}
+          SOURCES: ${{ inputs.sources }}
+          BUNDLE: ${{ inputs.bundle }}
+          MODULE_PATH: ${{ inputs.module-path }}
+          ALLOW_NAMESPACES: ${{ inputs.allow-namespaces }}
+          ACCEPT_FINDINGS: ${{ inputs.accept-findings }}
+          REPO_NAME: ${{ github.event.repository.name }}
+        run: |
+          set -f  # sources and namespaces are words, never globs
+          args=(--tool "$TOOL" --module "$GITHUB_WORKSPACE/module/$MODULE_PATH" --bundle "$BUNDLE")
+          for ns in $ALLOW_NAMESPACES; do args+=(--allow-namespace "$ns"); done
+          while IFS= read -r key; do  # one finding key per line, spaces inside
+            if [[ -n "${key// }" ]]; then args+=(--accept "$key"); fi
+          done <<<"$ACCEPT_FINDINGS"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            args+=(--tag "$GITHUB_REF_NAME" --repo "$REPO_NAME")
+          fi
+          for f in $SOURCES; do args+=("$f"); done
+          yarn check-module "${args[@]}"
