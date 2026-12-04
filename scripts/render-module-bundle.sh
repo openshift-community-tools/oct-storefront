@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # render-module-bundle.sh — the digest-pinned deploy/bundle.yaml of a module-owned release
-# (AGENTS.md "Module-owned bundles", CONTRIBUTING.md).
+# (docs/extension-standard.md "Release", AGENTS.md "Module-owned bundles").
 #
 # Run it from the module's checkout, after the release images for both minors are public:
 #   <storefront>/scripts/render-module-bundle.sh --tool oct-storage-bench --version 0.2.1 \
@@ -49,11 +49,11 @@ MINORS=("4.21" "4.22")   # OCP_MINORS in validate-catalog.sh
 MIN_STOREFRONT="1.7.0"   # MODULE_MIN_STOREFRONT in scripts/module-bundle.ts
 BUNDLE_PATH="deploy/bundle.yaml"
 
-TOOL="" VERSION="" REPO="" OUT="$BUNDLE_PATH" PREVIEW=false
+TOOL="" VERSION="" REPO="" OUT="$BUNDLE_PATH" PREVIEW=false WARNED=false
 SOURCES=()
 
 die()  { printf 'render-module-bundle: %s\n' "$1" >&2; exit 1; }
-warn() { printf 'render-module-bundle: WARNING: %s\n' "$1" >&2; }
+warn() { printf 'render-module-bundle: WARNING: %s\n' "$1" >&2; WARNED=true; }
 # A release mistake: refused, or only a warning with --preview.
 release_check() { if $PREVIEW; then warn "$1 (--preview)"; else die "$1"; fi; }
 
@@ -253,6 +253,7 @@ if git show "HEAD:$BUNDLE_PATH" >"$WORK/committed" 2>/dev/null && cmp -s "$WORK/
   COMMIT=$(git rev-parse HEAD)
 fi
 local_tag=$(git rev-parse -q --verify "refs/tags/v$VERSION^{commit}" 2>/dev/null || true)
+remote_tag=
 [[ -z "$local_tag" || "$local_tag" == "$COMMIT" ]] || release_check "tag v$VERSION is on $local_tag, which doesn't hold this bundle as $BUNDLE_PATH: the tag must be on the bundle's commit"
 if git remote get-url origin >/dev/null 2>&1; then
   if remote=$(GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND='ssh -oBatchMode=yes' git ls-remote origin "refs/tags/v$VERSION" "refs/tags/v$VERSION^{}" "refs/heads/v$VERSION" 2>&1); then
@@ -268,7 +269,10 @@ mkdir -p "$(dirname "$OUT")" "$STOREFRONT_DIR/.cache/oct-bundles"
 cp "$WORK/bundle.yaml" "$OUT"
 cp "$WORK/bundle.yaml" "$STOREFRONT_DIR/.cache/oct-bundles/$SHA.yaml"
 
-$PREVIEW && printf 'PREVIEW: not a release bundle (see the warnings above); CI refuses it.\n\n'
+if $PREVIEW; then
+  if $WARNED; then printf 'PREVIEW: not a release bundle (see the warnings above); CI refuses it.\n\n'
+  else printf 'PREVIEW: not a release bundle; CI refuses it.\n\n'; fi
+fi
 printf 'Wrote %s\nsha256: %s\n' "$OUT" "$SHA"
 if $PREVIEW || [[ -z "$COMMIT" ]]; then
   $PREVIEW || printf '\nCommit it as %s, alone, and run this again: the catalog rows point at that commit.\n' "$BUNDLE_PATH"
@@ -289,14 +293,29 @@ for minor in "${MINORS[@]}"; do
       minStorefront: "$MIN_STOREFRONT"
 ROW
 done
+# The order after this is the guide's (docs/extension-standard.md, 3.7 steps 6 and 7).
+PR_STEP="Push the tag, then open"
+if [[ -n "$COMMIT" && "$remote_tag" == "$COMMIT" ]]; then
+  TAG_STEP="Tag v$VERSION is on $COMMIT, and on origin."
+  PR_STEP="Open"
+elif [[ -n "$COMMIT" && "$local_tag" == "$COMMIT" ]]; then
+  TAG_STEP="Tag v$VERSION is on $COMMIT; push it: git push origin v$VERSION"
+else
+  TAG_STEP="Tag v$VERSION on $COMMIT (annotated) and push the tag: git tag -a v$VERSION -m \"$TOOL $VERSION\" $COMMIT && git push origin v$VERSION"
+fi
 cat <<NEXT
 
 Next:
-  1. Before tagging, add the rows to catalog/tools/$TOOL.yaml on a storefront branch, run
-     scripts/gen-catalog.py   (regenerates catalog/community.yaml)
-     yarn security-check --strict --local-bundles   (reads this bundle from .cache/oct-bundles)
-     and mark the declaration reviewed if it asks to (yarn security-check --mark-reviewed $TOOL).
-  2. Tag v$VERSION on $COMMIT (annotated) and push the tag: git push origin v$VERSION
-     curl -fsSL $URL | sha256sum   must print $SHA
-  3. Open the storefront pull request with the tool file and the regenerated community.yaml. CI checks the tag names that commit and the file's sha256.
+  1. $TAG_STEP
+     curl -fsSL $URL | sha256sum   must print $SHA   (once the commit is on GitHub)
+  2. On a branch of this storefront checkout (its .cache/oct-bundles has this bundle), add the rows at the top of
+     spec.versions in catalog/tools/$TOOL.yaml, then:
+       python3 scripts/gen-catalog.py
+       yarn security-check --strict --local-bundles
+       yarn security-check --local-bundles --mark-reviewed $TOOL   (only on declaration drift, after checking
+                                                                    spec.security; then run the line above again)
+       scripts/validate-catalog.sh
+       yarn verify
+  3. $PR_STEP the storefront pull request with the tool file and the regenerated community.yaml.
+     CI checks the tag names that commit and the file's sha256.
 NEXT

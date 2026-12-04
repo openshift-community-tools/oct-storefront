@@ -8,7 +8,8 @@
 #   4. The 4.21 row points at a -ocp4.21 tag and 4.22 at -ocp4.22
 #   5. Deploy YAML image tags match the newest catalog version for that tool among
 #      rows without a manifest of their own (module-owned rows bring their own bundle,
-#      so a bundled file stays at the last version that installs from it)
+#      so a bundled file stays at the last version that installs from it; each tool with such
+#      rows gets a line saying so)
 #   6. Every deploy YAML has a matching BUNDLED_DEPLOY entry; no row or tool sets both
 #      deployYAML and deployURL (the public catalog carries only the URL)
 #   7. Storefront self rows: present for STOREFRONT_VERSION, and deployURL is
@@ -207,7 +208,7 @@ else
     FAILED=0
     while IFS= read -r img; do
       [[ -z "$img" ]] && continue
-      if skopeo inspect --raw "docker://$img" &>/dev/null; then
+      if skopeo inspect --raw --no-creds "docker://$img" &>/dev/null; then
         CHECKED=$((CHECKED + 1))
       else
         error "Tag does not exist or is not public: $img"
@@ -263,6 +264,26 @@ PY
   done
 else
   warn "No catalog/deploy/ directory found"
+fi
+
+# Rows with a manifest of their own (module-owned bundles, inline YAML) aren't compared with
+# a bundled file; say so per tool, so a module-owned tool isn't missing from this section.
+# The storefront's own rows are checked below.
+OWN_ROWS=$(python3 - "$ROWS" <<'PY'
+import json, sys
+by_tool = {}
+for r in json.load(open(sys.argv[1])):
+    if r['ownManifest'] and r['tool'] != 'oct-storefront':
+        by_tool.setdefault(r['tool'], set()).add(str(r['version']))
+key = lambda v: tuple(int(x) if x.isdigit() else 0 for x in v.split('-')[0].split('.'))
+for tool in sorted(by_tool):
+    print(tool, max(by_tool[tool], key=key), len(by_tool[tool]))
+PY
+)
+if [[ -n "$OWN_ROWS" ]]; then
+  while read -r tool newest count; do
+    green "$tool: $count version(s) up to $newest bring their own manifest (security-check checks module-owned bundles)"
+  done <<< "$OWN_ROWS"
 fi
 
 # ── 6. BUNDLED_DEPLOY coverage ───────────────────────────────────────

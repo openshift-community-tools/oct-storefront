@@ -240,6 +240,14 @@ ${text}`);
       expect(r.code).toBe(0);
     });
 
+    it('prints one line per tool whose rows bring their own manifest, without the storefront', () => {
+      const r = run(fixture(addSbRows(own)));
+      // 0.2.1 (published) and 9.9.9 (the fixture) bring their own bundle.
+      expect(r.out).toContain('OK:    oct-storage-bench: 2 version(s) up to 9.9.9 bring their own manifest (security-check checks module-owned bundles)');
+      expect(r.out).not.toMatch(/oct-storefront: \d+ version\(s\) up to/);
+      expect(r.code).toBe(0);
+    });
+
     it('treats a blank deployYAML as no manifest, as the storefront does', () => {
       const r = run(fixture(addSbRows('      deployYAML: "  "\n')));
       expect(r.out).toContain('ERROR: oct-storage-bench: deploy=');

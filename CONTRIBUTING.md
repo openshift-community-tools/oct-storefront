@@ -2,11 +2,19 @@
 
 Thanks for helping. The storefront is the catalog and installer of OpenShift
 Community Tools (OCT), a community project that is not officially supported by
-Red Hat. There are two kinds of contributions:
+Red Hat. Pick your path:
 
-1. **Adding or updating your extension in the catalog** (most common).
-2. **Changing the storefront itself** (plugin UI under `src/`, the
-   `catalog-service/` Go service, scripts).
+- **Add or update an extension** (most common): your tool lives in its own
+  repository, and its catalog entry is one file here, `catalog/tools/oct-<name>.yaml`.
+  Follow **[Building an OCT extension](docs/extension-standard.md)**, which covers
+  everything from an empty repository to an installed, updatable tool: the plugin,
+  images, manifests, backends, `spec.security`, the release bundle, the catalog pull
+  request and what CI checks. Start from
+  [`docs/extension-template/`](docs/extension-template/).
+- **Change the storefront itself**: the plugin UI under `src/`, the
+  `catalog-service/` Go service, `backend-security-kit/`, the scripts and CI. Read
+  [AGENTS.md](AGENTS.md), which describes the design in detail, then
+  [Changing the storefront](#changing-the-storefront) below.
 
 For larger changes, open an issue first so we can agree on the approach.
 
@@ -14,12 +22,13 @@ For larger changes, open an issue first so we can agree on the approach.
 
 Requirements: Node.js 20, Corepack (it provides the Yarn version pinned in
 `package.json`), Python 3 with PyYAML and `skopeo` for the catalog checks, and Go
-(version in `catalog-service/go.mod`) for the catalog service.
+(version in `catalog-service/go.mod`) for the catalog service and the kit.
 
 ```bash
 corepack enable
 yarn install
-yarn verify                    # type check, translation keys, repository rules, production build
+yarn verify                    # type check, translation keys, repository rules, unit tests, production build
+yarn security-check --strict   # the security ratchet over every bundle the catalog installs
 scripts/validate-catalog.sh    # catalog consistency, including that every listed image tag is public
 cd catalog-service && go vet ./... && go test ./...
 ```
@@ -27,72 +36,37 @@ cd catalog-service && go vet ./... && go test ./...
 The same checks run in GitHub Actions on every pull request. A pull request
 can be merged when they pass and a maintainer has reviewed it.
 
-## Adding your extension to the catalog
+## Adding or updating an extension
 
-Start from [docs/extension-template/](docs/extension-template/) and follow the
-checklist in [docs/extension-standard.md](docs/extension-standard.md). In short:
+The guide is [docs/extension-standard.md](docs/extension-standard.md); its
+[checklist](docs/extension-standard.md#6-checklist) is what reviewers check. In short:
 
-- Your extension lives in its own repository, named `oct-<name>`.
-- **Images must be public** and tagged `<semver>-ocp<major.minor>`. Publish both
-  OpenShift minors (`-ocp4.22` and `-ocp4.21`) and list those exact tags in
-  `spec.versions[].image`. Community **Add** has no pull secret: a private or
-  missing tag installs a plugin that never becomes Ready.
-- Your tool's catalog entry is its own file, `catalog/tools/oct-<name>.yaml` (one
-  CommunityTool, named after `metadata.name`). Add one `versions` row per OpenShift
-  minor there, then run `python3 scripts/gen-catalog.py` and commit both files:
-  `catalog/community.yaml` is generated from `catalog/tools/` (never edit it by hand),
-  and CI fails when it is out of date. `spec.href` must match a route in your
-  `console-extensions.json`.
-- If Add needs more than Namespace/Deployment/Service/ConsolePlugin (PVCs, RBAC,
-  sidecars), put the complete YAML in `catalog/deploy/oct-<name>.yaml` and
-  register it in `BUNDLED_DEPLOY`. Omit `storageClassName` so the cluster default
-  (or the user's choice at Add) is used.
-- Tile icons must be your own original artwork: add the SVG to
-  `src/assets/tiles/`, register it in `src/utils/tile-icons.ts` and set `spec.icon`.
-- Run `scripts/validate-catalog.sh` before opening the pull request.
-
-### Releasing a module with its own bundle
-
-Modules in the `openshift-community-tools` organization can release a version with
-companions (CRDs, backend Deployments, RBAC) without a storefront release: the module
-publishes one rendered bundle at its release, and its catalog rows point at it (details in
-[AGENTS.md](AGENTS.md), "Module-owned bundles"). After the release images for both minors
-are public, from the module's checkout:
-
-```bash
-<storefront>/scripts/render-module-bundle.sh --tool oct-<name> --version <x.y.z> \
-  deploy/namespace.yaml deploy/rbac.yaml deploy/deployment.yaml ...   # in apply order
-```
-
-It writes `deploy/bundle.yaml` with every container image pinned to `tag@sha256` and prints
-the file's sha256. It refuses images that are missing or not public, `-ocp4.21`/`-ocp4.22`
-tags that are different builds, a plugin image of another version, a `v<x.y.z>` tag on
-another commit and uncommitted manifests (`--preview` only warns about the last three, and
-marks its output as a preview, which CI refuses). It needs git, Python 3 with PyYAML and
-`skopeo`, and never pushes, commits or tags.
-
-Then:
-
-1. Commit `deploy/bundle.yaml` alone and run the same command again: it prints the two
-   catalog rows, whose `deployURL` is that commit.
-2. On a storefront branch, add the rows at the top of `versions` in
-   `catalog/tools/oct-<name>.yaml`, run `python3 scripts/gen-catalog.py`, then run
-   `yarn security-check --strict --local-bundles` (it reads the bundle the script copied to
-   `.cache/oct-bundles/`). If it says the declaration needs a review, check `spec.security`
-   still describes the bundle and run `yarn security-check --mark-reviewed oct-<name>`.
-3. Tag `v<x.y.z>` on the bundle's commit and push the tag. Never move it, and never create a
-   branch with the same name.
-4. Open the storefront pull request with the tool's file and the regenerated
-   `catalog/community.yaml`. CI checks that the tag names the commit,
-   the file's sha256, the pinned images and that each row's image tag is the bundle's plugin
-   build, and runs the usual security checks. A published release never changes: fix a
-   mistake with a new version.
-
-Keep `catalog/deploy/oct-<name>.yaml` as it is: older versions still install from it.
-
-Storefront 1.8 and later check the bundle's sha256 before installing it and run the images it
-pins, the plugin's included. Storefront 1.7.0 doesn't check the sha and runs the plugin by the
-row's tag, which is why CI checks that the tag resolves to the bundle's plugin digest.
+- Your extension lives in its own repository, named `oct-<name>`. A plugin-only tool
+  can live anywhere. A tool with a backend or companions (CRDs, more Deployments, RBAC)
+  releases its own install bundle from the `openshift-community-tools` organization:
+  develop and test it in your own repository, with images in a public registry of your
+  own; when it is ready, open an issue here asking for hosting. A maintainer creates the
+  repository in `openshift-community-tools` and gives you write access; push your history
+  there (pushed commits keep their SHAs). A GitHub transfer also works if you want to keep
+  issues and stars; a maintainer arranges the permission it needs. The maintainer also
+  creates its Quay repositories under `quay.io/openshift-community-tools`. Pushing release
+  images there and merging the catalog pull request need the organization's access: a
+  maintainer does them, or you where you have been given it. Render the real bundle and
+  tag only once the repository is in the organization.
+- Open the catalog pull request from your fork of this repository.
+- **Images are public**, tagged `<semver>-ocp4.21` and `<semver>-ocp4.22` on one
+  build. Community Add has no pull secret.
+- The catalog pull request changes your tool's file, `catalog/tools/oct-<name>.yaml`
+  (rows printed by `scripts/render-module-bundle.sh` for a tool with a bundle), and
+  the regenerated `catalog/community.yaml` (`python3 scripts/gen-catalog.py`; never
+  edit it by hand). A new tool also adds its original tile icon to
+  `src/assets/tiles/` and registers it in `src/utils/tile-icons.ts`.
+- Run `yarn security-check --strict --local-bundles` and `scripts/validate-catalog.sh`
+  before opening the pull request.
+- A release of your tool needs no storefront release. An existing tool that installs
+  from a file in `catalog/deploy/` (every existing plugin-only tool) bumps that file's
+  plugin image in the same pull request; other changes to the file wait for a
+  storefront release. After the merge, a maintainer seeds the public API.
 
 ## Changing the storefront
 
@@ -117,7 +91,13 @@ and swap it with `oc set image deploy/catalog-service -n oct-storefront catalog-
 
 The storefront is at **Community Tools** in the console. After pushing a new
 `:dev` image, restart the pod (`oc rollout restart deploy/oct-storefront -n oct-storefront`)
-and reload the console.
+and hard-reload the console. The cache re-seeds from the catalog in the image only
+when the running `STOREFRONT_VERSION` is newer than the cache's `bundled-version`, so
+to see catalog changes in a dev build of the same version, remove the cached catalog
+(stats and installed versions are kept):
+`oc -n oct-storefront patch configmap community-tools-cache --type json -p '[{"op":"remove","path":"/data/community.yaml"}]'`.
+Only `oct-storefront` serves the UI and the bundled catalog; `catalog-service` is a
+separate Deployment and restarts only when its own image changes.
 
 Not able to test on a cluster? Say so in the pull request and describe what you
 checked instead. A maintainer tests it before the release.
@@ -133,13 +113,15 @@ checked instead. A maintainer tests it before the release.
   give the storefront or the catalog service broader cluster permissions.
 - **Security:** declare what an extension needs in `spec.security`, keep RBAC
   minimal, and use `backend-security-kit` for backends. See
-  [docs/security-model.md](docs/security-model.md) and the Security section of
-  [docs/extension-standard.md](docs/extension-standard.md). Report vulnerabilities
+  [docs/security-model.md](docs/security-model.md) and the
+  [Security section](docs/extension-standard.md#security) of the extension guide. Report vulnerabilities
   privately ([SECURITY.md](SECURITY.md)), not in public issues.
 - **Stats fail open:** download counts and ratings must never block browsing or installing.
 - **Wording:** this is a community project; do not describe it as official Red Hat software.
-- [AGENTS.md](AGENTS.md) describes the design in detail. It is also the guide
-  for AI coding assistants, which are welcome; please review what they produce.
+- [AGENTS.md](AGENTS.md) describes the storefront's design in detail and is the guide
+  for AI coding assistants changing the storefront; for extensions, point them at
+  [docs/extension-standard.md](docs/extension-standard.md). Assistants are welcome;
+  please review what they produce.
 
 ## Releases (maintainers)
 

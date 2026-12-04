@@ -214,15 +214,38 @@ describe('render-module-bundle.sh', () => {
     expect(r.code).toBe(1);
     const p = run('--preview');
     expect(p.err).toContain('WARNING: tag v1.3.0 is on');
-    expect(p.out).toContain('PREVIEW: not a release bundle');
+    expect(p.out).toContain('PREVIEW: not a release bundle (see the warnings above)');
     expect(p.code).toBe(0);
     git('tag', '-d', 'v1.3.0');
+    const clean = run('--preview');
+    expect(clean.err).not.toContain('WARNING');
+    expect(clean.out).toContain('PREVIEW: not a release bundle; CI refuses it.');
     expect(run().code).toBe(0);
     const commit = commitBundle();
     git('tag', 'v1.3.0');
     const ok = run();
     expect(ok.code).toBe(0);
     expect(ok.out).toContain(`deployURL: ${ROWS_URL(commit)}`);
+    // The tag is already on the bundle's commit: no step says to tag it again.
+    expect(ok.out).toContain(`Tag v1.3.0 is on ${commit}; push it: git push origin v1.3.0`);
+    expect(ok.out).not.toContain('(annotated) and push the tag');
+  });
+
+  it('says the tag is on origin, and not to tag or push it, when origin already has it on the bundle\'s commit', () => {
+    const { base, git, run, commitBundle } = setup();
+    const origin = join(base, 'origin.git');
+    execFileSync('git', ['init', '-q', '--bare', origin], { stdio: 'ignore' });
+    git('remote', 'add', 'origin', origin);
+    expect(run().code).toBe(0);
+    const commit = commitBundle();
+    git('tag', '-a', 'v1.3.0', '-m', 'oct-x 1.3.0');
+    git('push', '-q', origin, 'refs/tags/v1.3.0');
+    const ok = run();
+    expect(ok.code).toBe(0);
+    expect(ok.out).toContain(`Tag v1.3.0 is on ${commit}, and on origin.`);
+    expect(ok.out).toContain('  3. Open the storefront pull request');
+    expect(ok.out).not.toContain('push the tag');
+    expect(ok.out).not.toContain('git push origin v1.3.0');
   });
 
   it('refuses a tag on origin at another commit, or a branch on origin with the tag name', () => {

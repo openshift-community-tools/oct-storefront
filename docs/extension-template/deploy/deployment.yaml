@@ -1,0 +1,142 @@
+# The plugin (nginx serving the webpack build) and the backend. Keep both selectors as
+# they are once released: Kubernetes can't change a Deployment's selector, so the
+# storefront refuses such an update.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: oct-example # the plugin Deployment is named after the plugin
+  namespace: oct-example
+  labels:
+    app: oct-example
+    app.kubernetes.io/part-of: oct-example
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: oct-example
+  template:
+    metadata:
+      labels:
+        app: oct-example
+    spec:
+      # The plugin serves static files and never calls the API.
+      automountServiceAccountToken: false
+      containers:
+        - name: plugin # the storefront finds the plugin image by this name
+          # A version tag, never pinned here: render-module-bundle.sh pins it by digest.
+          image: quay.io/openshift-community-tools/oct-example:0.1.0-ocp4.22
+          ports:
+            - containerPort: 9443
+              protocol: TCP
+          volumeMounts:
+            - name: plugin-serving-cert
+              readOnly: true
+              mountPath: /var/serving-cert
+            # nginx writes its PID file and temp files here; the root filesystem is read-only.
+            - name: tmp
+              mountPath: /tmp
+            - name: nginx-cache
+              mountPath: /var/cache/nginx
+          resources:
+            requests:
+              cpu: 10m
+              memory: 50Mi
+            limits:
+              cpu: 100m
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            seccompProfile:
+              type: RuntimeDefault
+            capabilities:
+              drop: [ALL]
+      volumes:
+        - name: plugin-serving-cert
+          secret:
+            secretName: plugin-serving-cert
+            defaultMode: 420
+        - name: tmp
+          emptyDir: {}
+        - name: nginx-cache
+          emptyDir: {}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: oct-example-backend
+  namespace: oct-example
+  labels:
+    app: oct-example-backend
+    app.kubernetes.io/part-of: oct-example
+  annotations:
+    # Env vars whose cluster values an update keeps: settings an admin may tune.
+    # AUTH_MODE is always listed, so an update never undoes an admin's choice.
+    communitytools.io/preserve-env: "AUTH_MODE"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: oct-example-backend
+  template:
+    metadata:
+      labels:
+        app: oct-example-backend
+    spec:
+      serviceAccountName: oct-example-backend
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: backend
+          image: quay.io/openshift-community-tools/oct-example-backend:0.1.0-ocp4.22
+          env:
+            # Mode for reads (writes and Sensitive routes are always checked): enforce for
+            # a new backend. Unset means audit. A cluster admin can override it in the
+            # cluster policy (backends.oct-example.authMode).
+            - name: AUTH_MODE
+              value: enforce
+            # The backend's own namespace, from the Downward API.
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+          ports:
+            - containerPort: 9443
+              protocol: TCP
+            - containerPort: 8080
+              protocol: TCP
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8080
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: serving-cert
+              mountPath: /var/serving-cert
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: serving-cert
+          secret:
+            secretName: oct-example-backend-cert
+        - name: tmp
+          emptyDir: {}

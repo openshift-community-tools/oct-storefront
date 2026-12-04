@@ -20,8 +20,10 @@ trusted code. Keep what it can do small and say why it needs it. Reference:
 - Ask for the least RBAC that works. Prefer a Role in the tool's namespace over a
   ClusterRole. No `*` verbs, resources or API groups. No `escalate`, `bind`,
   `impersonate`, cluster-wide Secret reads, or bindings to cluster-admin/admin/edit.
-- Creating an SCC or other cluster-scoped security object at runtime must be declared
-  in `spec.security.privileged.runtimeCreates` with how it is cleaned up.
+- Objects created at runtime outside the tool's own namespace, cluster-scoped objects (an
+  SCC, a Namespace) and RBAC grants must be declared in
+  `spec.security.privileged.runtimeCreates` with how they are cleaned up. Objects in the
+  tool's own namespace need no entry.
 
 ## Backends
 
@@ -41,8 +43,9 @@ trusted code. Keep what it can do small and say why it needs it. Reference:
 
 - Default to console-only. A Route publishes a service outside the cluster: expose
   only the path that needs it, on its own listener, and declare why.
-- Ship a NetworkPolicy that admits only the console (and probes) to the backend;
-  catalog rows with one set `versions[].minStorefront: "1.6.0"`.
+- Ship a NetworkPolicy that admits only the console (and probes) to the backend. A row
+  whose inline manifest has one sets `versions[].minStorefront: "1.6.0"`; module-owned
+  rows already need `"1.7.0"`.
 
 ## Secrets and images
 
@@ -56,5 +59,8 @@ trusted code. Keep what it can do small and say why it needs it. Reference:
 ## Check
 
 - `yarn check-repo` (security patterns; `CHECK_REPO_SECURITY=error` to fail on them)
-  and, in oct-storefront, `yarn security-check --strict` (what CI runs). After changing a bundle in
-  `catalog/deploy/`, re-check its `spec.security` and run `yarn security-check --mark-reviewed <tool>`.
+  and, in oct-storefront, `yarn security-check --strict` (what CI runs; add `--local-bundles` for a
+  module bundle whose tag isn't pushed yet). When a tool's bundle changes (a new module release with a
+  changed `deploy/`, or a file in `catalog/deploy/`), re-check its `spec.security` and run
+  `yarn security-check --mark-reviewed <tool>` (with `--local-bundles` before a module
+  release's tag is pushed).

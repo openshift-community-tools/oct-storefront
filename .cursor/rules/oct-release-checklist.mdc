@@ -13,32 +13,29 @@ Existing rules describe the end-state; this rule tells you **when** and **in wha
 2. Rebuild and push the image for **both** OCP minors:
    ```
    yarn build
-   podman build -t quay.io/<org>/<plugin>:<semver>-ocp4.22 -f Containerfile .
-   podman push quay.io/<org>/<plugin>:<semver>-ocp4.22
-   podman tag  quay.io/<org>/<plugin>:<semver>-ocp4.22 quay.io/<org>/<plugin>:<semver>-ocp4.21
-   podman push quay.io/<org>/<plugin>:<semver>-ocp4.21
+   podman build -t quay.io/openshift-community-tools/<plugin>:<semver>-ocp4.22 -f Containerfile .
+   podman push quay.io/openshift-community-tools/<plugin>:<semver>-ocp4.22
+   skopeo copy --all --preserve-digests docker://quay.io/openshift-community-tools/<plugin>:<semver>-ocp4.22 docker://quay.io/openshift-community-tools/<plugin>:<semver>-ocp4.21
    ```
-3. Add or update `versions[]` rows in storefront `catalog/tools/<id>.yaml` and run `scripts/gen-catalog.py` (it regenerates `catalog/community.yaml`; never edit that by hand) — **one row per OCP minor**, each with the correct combined image tag (`<semver>-ocp<minor>`). The 4.21 row must point at the `-ocp4.21` tag, not the `-ocp4.22` tag.
-4. Update the image tag in `catalog/deploy/oct-<name>.yaml` if one exists.
-5. Do not `oc apply` or deploy unless asked.
+3. A tool with a backend or companions: render its release bundle (`scripts/render-module-bundle.sh`), commit it alone, run the script again on the bundle's commit to get the rows, tag `v<semver>` on that commit and push the tag (`docs/extension-standard.md`, 3.7).
+4. Add or update `versions[]` rows in storefront `catalog/tools/<id>.yaml` and run `scripts/gen-catalog.py` (it regenerates `catalog/community.yaml`; never edit that by hand) — **one row per OCP minor**, each with the correct combined image tag (`<semver>-ocp<minor>`). The 4.21 row must point at the `-ocp4.21` tag, not the `-ocp4.22` tag. Module-owned rows are pasted as the render script prints them.
+5. A tool that still installs from `catalog/deploy/oct-<name>.yaml` (every existing plugin-only tool does): update the plugin image tag in that file in the same pull request (`validate-catalog.sh` step 5 compares it with the newest row without a manifest of its own); any other change to the file ships only with a storefront release. Once a tool releases module-owned bundles, leave its file alone: it is frozen at the last version that installs from it. Do not `oc apply` or deploy unless asked.
 
 ## After bumping a sidecar or companion image
 
 Extensions with sidecars (discovery-service, benchmark-runner, windows-builder-builder) have **independent version numbers** from the plugin. When you rebuild a sidecar:
 
-1. Push the sidecar image with both OCP minor tags.
-2. Update the sidecar `image:` reference in the parent module's `catalog/deploy/oct-<name>.yaml`.
-3. Rebuild the **storefront** image — deploy YAMLs are webpack-bundled.
-4. Check AGENTS.md in the extension repo for a "Companion images" section and update the version there.
+1. Push the sidecar image with both OCP minor tags (one build), never over a published tag.
+2. Update the sidecar `image:` reference in the module's `deploy/` and release the module (render the bundle, tag, catalog rows). No storefront rebuild is needed.
+3. Check AGENTS.md in the extension repo for a "Companion images" section and update the version there.
 
 ## Before declaring "done"
 
 1. **Run `scripts/validate-catalog.sh`** (storefront repo). It checks every image tag exists on the registry, both OCP minors are covered, and deploy-bundle tags match the catalog. Fix any failures before committing.
-2. **If deploying to a cluster:** after a storefront image update, always:
+2. **If deploying a storefront build to a cluster:** a storefront whose `STOREFRONT_VERSION` is newer than the cache's `bundled-version` re-seeds the cache by itself on the next hub load. A dev build of the same version doesn't; remove only the cached catalog (stats and installed versions are kept):
    ```
-   oc delete configmap community-tools-cache -n oct-storefront
+   oc -n oct-storefront patch configmap community-tools-cache --type json -p '[{"op":"remove","path":"/data/community.yaml"}]'
    ```
-   `ensureCacheSeeded()` is seed-once — if the `community.yaml` key already exists in the ConfigMap, it returns immediately. Deleting forces re-seed from the new bundled YAML on the next page load.
 3. **Verify pods are Running** — not just that Add / `oc apply` succeeded. Check the plugin Deployment **and** every sidecar Deployment.
 4. **Seed the public API** — from `octools-stats-worker`, after the storefront PR is merged:
    ```
@@ -53,8 +50,8 @@ Extensions with sidecars (discovery-service, benchmark-runner, windows-builder-b
 
 - **Every storefront version bump adds the storefront's own `oct-storefront` rows (both minors).** Without them installed storefronts are never offered the release. `validate-catalog.sh` enforces it.
 - **The storefront updates itself from `deploy/upgrade.yaml`**, generated from `deploy/install.yaml` by `scripts/gen-upgrade-yaml.py` (no Job, no ConfigMaps). Regenerate it whenever `install.yaml` changes; storefront rows must point `deployURL` at it.
-- **A tool whose bundle has companions** (a CRD or an extra Deployment) is installed from the bundle compiled into the storefront. Regenerate `catalog/deploy/oct-<name>.yaml` from the tool repo and **release the storefront in the same change**. Older storefronts hold such an update back ("update the storefront first"); on clusters, update the storefront before the tool.
-- **Upgrades converge** CRDs, (Cluster)Roles, bindings and the ConsolePlugin to the bundle, update every container image, and **add** env vars a new release needs without changing existing values. A setting that must change on existing installs needs a new env var name or a migration, not a changed default.
+- **A tool whose bundle has companions** (a CRD or an extra Deployment) releases a module-owned bundle: its rows bring their own manifest and need no storefront release. A companion-carrying tool that still installs from `catalog/deploy/oct-<name>.yaml` can only install that file's version from it; a new version of such a tool comes as its first module-owned release (or, in the old way, a regenerated file plus a storefront release, after which clusters update the storefront first).
+- **Upgrades converge** to the bundle (storefront 1.7.0 and later): the bundle wins for the tool's objects, including every env var it defines, except env vars listed in the Deployment's `communitytools.io/preserve-env` (always `AUTH_MODE`), env vars only the cluster has, replicas, admin-changed resources and scheduling. Secrets, PVCs and Namespaces are never touched; a changed binding `roleRef` is skipped and a changed Deployment selector refuses the update. Objects a release drops stay on clusters.
 - **Every image must pull anonymously**, including images that phase Jobs or companions use, and never a private `:latest`. A dev cluster with a registry pull secret hides private images; check from outside (`skopeo inspect --no-creds`, or `hack/check-images-public.sh` in oct-shift-on-shift-virt).
 - **No environment-specific names in code**: StorageClass, VolumeSnapshotClass, NAD and similar names differ per cluster (e.g. `odf-...` vs `ocs-...` on ODF). Resolve them from the cluster (by driver/provisioner) instead of hardcoding one lab's name.
 - **Never overwrite a published image tag**, including dev builds: use a separate dev tag (e.g. `:dev`) and pick the next version for a release.
@@ -71,10 +68,10 @@ The `oct-storefront` namespace runs **two** Deployments with **different** image
 
 | Deployment | Image | What it does |
 | --- | --- | --- |
-| `oct-storefront` | `oct-storefront:<semver>-ocp<minor>` | nginx serving the webpack plugin bundle (React UI + bundled catalog + deploy YAMLs) |
+| `oct-storefront` | `oct-storefront:<semver>-ocp<minor>` | nginx serving the webpack plugin bundle (React UI + bundled catalog + bundled deploy YAMLs) |
 | `catalog-service` | `oct-storefront-catalog:<semver>-ocp<minor>` | Go proxy for public API, fetch-yaml, stats forwarding |
 
-- Storefront code/catalog changes → rebuild and redeploy `oct-storefront` only.
+- Storefront code/bundled catalog changes → rebuild and redeploy `oct-storefront` only. A module-owned tool release changes neither.
 - Catalog-service Go code changes → rebuild and redeploy `catalog-service`.
 - Restarting one does **not** update the other.
 
@@ -85,6 +82,6 @@ The `oct-storefront` namespace runs **two** Deployments with **different** image
 | Deploy YAML references unpublished sidecar tag | `ErrImagePull` / `ImagePullBackOff` | validate-catalog.sh |
 | Code committed but image not rebuilt | Users see old UI | Step 2 of "After code change" |
 | Catalog lists only one OCP minor | "No matching plugin image" on other cluster | OCP minor completeness |
-| Storefront updated but cache not cleared | Old tiles persist | Step 2 of "Before done" |
+| Same-version dev storefront build, cache not re-seeded | Old tiles persist | Step 2 of "Before done" |
 | Wrong Deployment restarted | Catalog data unchanged | Architecture table |
 | 4.21 row points at 4.22 image tag | Wrong tag pulled on 4.21 cluster | OCP minor completeness |

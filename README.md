@@ -37,15 +37,9 @@ Apply creates ConfigMaps `community-tools-cache` and `community-tools-external` 
 
 Navigation uses `useNavigate` from `react-router-dom-v5-compat` (React Router v6 bridge over the Console's v5 host). Hub routes registered via `console-extensions.json`; tile **Open** calls `navigate(tool.spec.href)`.
 
-## Add an extension
+## Build an extension
 
-1. Copy [`docs/extension-template/`](docs/extension-template/) into a new repo named `oct-<name>`.
-2. Publish **public** container images whose tags are `<semver>-ocp<major.minor>` (for example `:1.1.0-ocp4.22`) **and the matching `-ocp4.21` tag**. List those exact tags on `spec.versions[].image`. Always publish both OpenShift minors (same digest if bits match). Do not catalog `:1.1.0` if only `:4.22` exists. Bare `:4.22` / `:1.1.0` may stay as extra aliases.
-3. Set `spec.href` to a route from the extension `console-extensions.json`. If Add needs more than Namespace/Deployment/Service/ConsolePlugin, put the full YAML in `catalog/deploy/oct-<name>.yaml` — including **every required PVC** (created before Deployments). Omit PVC `storageClassName` to use the cluster default; Add lets the installer pick a StorageClass. Optional CommunityTool `spec.storageClassName` or PVC annotation `communitytools.io/storage-class`.
-4. **Bare Metal Hosts:** Add checks Metal3 `watchAllNamespaces` and can enable it with the user’s console credentials (recommended switch). Inventory warns if it is still false and hosts sit outside `openshift-machine-api`.
-5. Open a PR in this repo that adds your tool's file, `catalog/tools/oct-<name>.yaml`, and the regenerated [`catalog/community.yaml`](catalog/community.yaml) (`python3 scripts/gen-catalog.py`; never edit `community.yaml` by hand). Ship an original tile SVG in `src/assets/tiles/`, register it in `src/utils/tile-icons.ts`, and set `spec.icon` in your tool's file.
-
-**Add can succeed while the plugin never becomes Ready** (Open then 404s). Confirm the plugin Deployment is Running. Canonical checklist: [docs/extension-standard.md](docs/extension-standard.md).
+**[Building an OCT extension](docs/extension-standard.md)** is the guide for authors and their coding agents: how the pieces fit, choosing a shape (plugin-only, with a backend, with companions), the step-by-step path from an empty repository to an installed tool, testing, updates, a checklist and what CI checks. Start from [`docs/extension-template/`](docs/extension-template/) and the [`oct-hello-world`](https://github.com/openshift-community-tools/oct-hello-world) plugin scaffold. In short: your tool is its own console plugin in a repository named `oct-<name>`, its images are **public** and tagged `<semver>-ocp4.21` and `-ocp4.22`, tools with a backend or companions publish their own digest-pinned install bundle, and the catalog entry is one file here, `catalog/tools/oct-<name>.yaml`.
 
 ## Security
 
@@ -60,12 +54,6 @@ Extensions are installed with a cluster admin's credentials, so the storefront s
 See [CONTRIBUTING.md](CONTRIBUTING.md): setup, `yarn verify`, testing on your own cluster, the project rules and what maintainers do at release.
 
 Do **not** hardcode environment-specific values (StorageClass names, VLANs/CIDRs, lab domains, node names, cluster URLs). Omit the field for the cluster default, read the live object, or use the value chosen at **Add**. Agents: `.cursor/rules/oct-no-env-hardcoding.mdc`.
-
-## Public images (required)
-
-Every catalog `spec.versions[].image` — and any related discovery or sidecar image the extension pulls — must be **public** (for example a public Quay repository) **and the listed combined tag must exist**.
-
-Private or unpublished tags break `oc apply` and tile **Add** on other clusters: those clusters cannot pull your image. Community Add has no pull secret. Do not ship a catalog tile that points at a private repo or a tag that was never published.
 
 ## Quick start (developers)
 

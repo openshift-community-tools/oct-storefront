@@ -1,0 +1,53 @@
+# Only the console reaches the plugin and the backend, so no other pod can call the
+# backend directly and bypass the console proxy. The kubelet's probes reach the plain
+# health port. Rows whose bundle has a NetworkPolicy need storefront 1.6.0 or newer;
+# module-owned rows already need 1.7.0.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: oct-example
+  namespace: oct-example
+  labels:
+    app.kubernetes.io/part-of: oct-example
+spec:
+  podSelector:
+    matchLabels:
+      app: oct-example
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: openshift-console
+      ports:
+        - protocol: TCP
+          port: 9443
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: oct-example-backend-console-only
+  namespace: oct-example
+  labels:
+    app.kubernetes.io/part-of: oct-example
+spec:
+  podSelector:
+    matchLabels:
+      app: oct-example-backend
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: openshift-console
+      ports:
+        - protocol: TCP
+          port: 9443
+    # Plain health port for kubelet probes (host network on OpenShift).
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              policy-group.network.openshift.io/host-network: ""
+      ports:
+        - protocol: TCP
+          port: 8080

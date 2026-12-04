@@ -1,0 +1,8 @@
+# The tool's own namespace, named after the plugin. The bundle creates it, so every
+# namespaced object below can go in it on any cluster.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: oct-example
+  labels:
+    app.kubernetes.io/part-of: oct-example

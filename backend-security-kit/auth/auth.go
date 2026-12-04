@@ -66,8 +66,10 @@ const (
 )
 
 // ModeFromEnv reads AUTH_MODE: enforce, audit or off. The mode applies to reads only;
-// writes and Sensitive routes are always enforced, and requests without a valid token
-// are always refused. Unset or invalid values mean audit, so a manifest that forgets
+// writes and Sensitive routes are always enforced and always need a valid token. A read
+// without a valid token is refused too, except in off mode; in audit, a read is served
+// when the API server can't be reached; Public routes are never checked. Unset or
+// invalid values mean audit, so a manifest that forgets
 // the variable logs would-be denials of reads instead of refusing them. New extensions
 // set AUTH_MODE=enforce in their Deployment (the template does); existing ones ship
 // audit until an admin enables enforce in the cluster policy. New logs an invalid

@@ -118,7 +118,7 @@ The full list of settings is in [security-model.md, "Cluster policy"](security-m
 
 Some extensions have a backend service that the console calls through a proxy: today the storefront's catalog-service, Bare Metal's discovery-service and Shift-on-Shift's orchestrator. With `backend-security-kit`, each request is checked against the signed-in user's own permissions (a SelfSubjectAccessReview per route).
 
-- **Writes are always checked**, whatever the mode: every method except GET and HEAD (POST, PUT, PATCH, DELETE). So are routes the extension marks sensitive, such as credential or kubeconfig downloads. A request without a valid user token is always refused.
+- **Writes are always checked**, whatever the mode: every method except GET and HEAD (POST, PUT, PATCH, DELETE). So are routes the extension marks sensitive, such as credential or kubeconfig downloads. They always need a valid user token. A read without one is refused too, except in `off` mode (local development); in `audit`, a read is served when the API server can't be reached. Routes an extension marks public, such as files a node downloads, aren't checked.
 - **The mode decides what happens to reads.** Existing extensions ship in **audit**: a read the user isn't allowed to do is still served, and logged. Turn on **enforce** per extension once the logs are clean.
 
 This is how backends built with backend-security-kit v0.3.0 or later behave; with older kits, audit serves every request, writes included.

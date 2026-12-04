@@ -1,19 +1,11 @@
 # OpenShift Community Tools — storefront (catalog)
 
+> **Building or releasing an extension?** Read [`docs/extension-standard.md`](docs/extension-standard.md) ("Building an OCT extension") and start from [`docs/extension-template/`](docs/extension-template/). This file is for changing the storefront itself: its UI, catalog-service, scripts, CI and release.
+
 This repository is the **OCT storefront**: catalog hubs only.
 **Community project. Not officially supported by Red Hat.**
 
-Directory (preferred): `oct-storefront`. Plugin ID: **`oct-storefront`**.
-
-## Modules
-
-| Directory | Plugin ID | Image tags |
-| --- | --- | --- |
-| **oct-storefront** (this) | `oct-storefront` | `:1.x.x-ocp4.22` (required); optional aliases `:1.x.x` / `:4.22` |
-| oct-baremetal | `oct-baremetal` | same scheme |
-| oct-network-bond | `oct-network-bond` | same scheme |
-| oct-banner | `oct-banner` | same scheme |
-| oct-windows-builder | `oct-windows-builder` | same scheme |
+Directory (preferred): `oct-storefront`. Plugin ID: **`oct-storefront`**. Images: `oct-storefront:<semver>-ocp4.22` and `-ocp4.21` (optional aliases `:<semver>` / `:4.22`). Every extension is a separate ConsolePlugin in its own repository (`oct-<name>`); the tools in the catalog are the files in `catalog/tools/`.
 
 This webpack bundle must **not** contain extension pages. Hubs list tiles; **Open** goes to the extension plugin. Do not rename plugin ID `oct-storefront` (breaking install). Do not `oc apply` unless asked.
 
@@ -32,6 +24,7 @@ Hub routes are registered as `console.page/route` extensions in `console-extensi
 | **catalog-service** (`catalog-service/`, Go 1.22) | In-cluster HTTP(S) sidecar. Proxies `GET /api/v1/public-catalog` and stats POSTs to `COMMUNITY_TOOLS_CATALOG_URL` (3–10s timeouts). `GET /api/v1/fetch-yaml` fetches deploy manifests only over https from `raw.githubusercontent.com`, `gitlab.com`, `codeberg.org`, the catalog host, and hosts in `FETCH_YAML_ALLOWED_HOSTS` (redirects checked too); never make it an open proxy. |
 | **community-tools-cache** ConfigMap | Namespace `oct-storefront`. Seeded from bundled `catalog/community.yaml` on first hub mount; refreshed from public catalog via proxy. Keys: `community.yaml`, `stats.json`, `sync.json` (`checkedAt`/`ok`/`source`), `installed.json`, `bundled-version`. The public catalog is re-fetched on a hub page load when the last successful sync is older than **1 hour** (`SYNC_TTL_MS`), so a newly seeded release reaches clusters within about an hour of someone opening Community Tools. A storefront upgrade (running version newer than `bundled-version`) re-seeds from the bundled catalog (keeping `installed.json`); an older tab never re-seeds, and its syncs update only the stats and sync status, never `community.yaml` (older than the deployed storefront, read from the `oct-storefront` Deployment's image tag; when that is unknown, than the storefront's `installed.json` version, else `bundled-version`). A storefront changed back to an older version keeps syncing, and the storefront's own `installed.json` entry follows the deployed version. On public failure, fail-opens to cache/bundled. A corrupt `community.yaml` or `tools.yaml` falls back to the bundled catalog (or no external tools) with a warning on the hub page. |
 | **community-tools-external** ConfigMap | Sibling CM for externally-added YAML tools. |
+| **Catalog merge** (`mergePublicIntoTool`, `src/utils/parse-tools.ts`) | A sync rewrites `community.yaml` from the bundled catalog merged with the public one. A public version row replaces the bundled row with the same version and OpenShift minor; bundled rows the public catalog lacks stay (the public catalog never removes a bundled version); tools only the public catalog has are added, marked public-only. The storefront's own rows keep the bundled `deployURL` (`upgrade.yaml` at the release tag) for versions the bundle has, and public storefront rows whose `deployURL` isn't at their own `gitRef` are dropped. `deployURL` and `deploySHA256` move as one pair (**Module-owned bundles**). |
 | **useCatalog** hook (`src/utils/catalog-actions.ts`, `src/components/catalog/useCatalog.ts`) | `ensureCacheSeeded` → `refreshPublicCatalogIntoCache` → merge cache + external; `CategoryHubPage` renders `ExtensionTile`s. Tiles are not fetched live from the service on every render. |
 | **Tile icons** (`src/utils/tile-icons.ts`, `src/assets/tiles/`) | Bundled SVGs registered under keys like `oct-baremetal`, `tiles/oct-baremetal.svg`. `resolveTileIcon` tries `spec.icon` → `metadata.name` → `consolePlugin`. Registered: `oct-baremetal`, `oct-banner`, `oct-network-bond`, `oct-network-bridge`, `oct-network-dhcp`, `oct-network-vlan`, `oct-hello-world`, `oct-storage-bench`, `oct-odf-macvlans`, `oct-storefront`, `oct-windows-builder`, `oct-shift-on-shift-virt`, `oct-must-gather`. |
 
@@ -76,14 +69,24 @@ spec:
   source: community
   git: https://github.com/example/oct-my-tool
   consolePlugin: oct-my-tool
-  href: /my-tool
+  href: /community-tools/compute/my-tool
   icon: tiles/oct-my-tool.svg   # bundled storefront SVG; register in tile-icons.ts
   defaultChannel: stable
   channels:
     stable: {}
     candidate: {}
-  # pinVersion: "1.1.0"        # optional; Add never jumps past this semver
-  versions:
+  # pinVersion: "1.1.0"        # optional; Add's default, not a lock
+  versions:                    # newest first; every version has a row for each minor
+    - version: "1.2.0"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/example/oct-my-tool:1.2.0-ocp4.21
+      gitRef: v1.2.0
+    - version: "1.2.0"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/example/oct-my-tool:1.2.0-ocp4.22
+      gitRef: v1.2.0
     - version: "1.1.0"
       channel: stable
       openshift: ["4.21"]
@@ -94,11 +97,6 @@ spec:
       openshift: ["4.22"]
       image: quay.io/example/oct-my-tool:1.1.0-ocp4.22
       gitRef: v1.1.0
-    - version: "1.2.0"
-      channel: stable
-      openshift: ["4.22"]
-      image: quay.io/example/oct-my-tool:1.2.0-ocp4.22
-      gitRef: v1.2.0
 ```
 
 Every `versions[].image` (and any discovery/sidecar image the extension pulls) must be **public** and the **exact combined tag must exist**. Never list a (version, OpenShift minor) row unless that tag is public. `spec.href` must match a `console-extensions.json` route.
@@ -170,7 +168,9 @@ catalog-service is a companion with its own semver (`oct-storefront-catalog:<sem
 
 A tool with companions can release without a storefront release: the module publishes one rendered bundle at its release, and its catalog rows install it. Storefront 1.7.0 already installs and updates from a row's own `deployURL`.
 
-- **Module:** `scripts/render-module-bundle.sh` (run from the module checkout, see CONTRIBUTING.md) joins `deploy/` in apply order into `deploy/bundle.yaml`, pins every container image to `tag@sha256` with an anonymous lookup, and refuses a private or missing image and minors that are different builds. Commit the bundle alone and run the script again: it prints the two rows, pointing at that commit, for `catalog/tools/<id>.yaml` (then run `scripts/gen-catalog.py`). Tag `v<semver>` on that commit and push the tag. Tags are never moved.
+- **Hosting and release rights** (the project's policy; the guide's section 2 says the same): authors develop and test in their own repository, with images in a public registry of their own (`--preview` renders, or `deploy/` installed by hand). When the tool is ready they open an issue on oct-storefront asking for hosting; a maintainer creates the repository in `openshift-community-tools` and gives the author write access, and the author pushes their history there (pushed commits keep their SHAs). A GitHub transfer also works if they want to keep issues and stars; a maintainer arranges the permission it needs. The maintainer also creates the Quay repositories under `quay.io/openshift-community-tools`. Steps that need the organization's access (merging and pushing the `v*` tag in the organization's repository, pushing release images there, merging the catalog PR) are done by a maintainer, or by the author where given that access; authors open the catalog PR from their fork of oct-storefront. The real bundle is rendered and tagged only once the repository is in the organization, since rows always point at `github.com/openshift-community-tools/<repo>`. Plugin-only tools can live anywhere.
+
+- **Module:** `scripts/render-module-bundle.sh` (run from the module checkout; the author's steps are in `docs/extension-standard.md`, 3.7) joins `deploy/` in apply order into `deploy/bundle.yaml`, pins every container image to `tag@sha256` with an anonymous lookup, and refuses a private or missing image and minors that are different builds. Commit the bundle alone and run the script again: it prints the two rows, pointing at that commit, for `catalog/tools/<id>.yaml` (then run `scripts/gen-catalog.py`). Tag `v<semver>` on that commit and push the tag. Tags are never moved.
 - **Rows** (one per minor) keep the plain combined tag in `image` and add `gitRef: v<semver>`, `deployURL: https://raw.githubusercontent.com/openshift-community-tools/<repo>/<commit>/deploy/bundle.yaml` (the 40-hex commit the tag names; a commit URL serves the same bytes forever, and GitHub release assets redirect to a host catalog-service refuses), `deploySHA256` and `minStorefront: "1.7.0"`. All rows of a release carry the same `deployURL`, `deploySHA256` and `minStorefront`.
 - **CI** (`yarn security-check --strict`, `scripts/module-bundle.ts`) accepts such a row only when `<repo>` is the tool's `spec.git` repository, `git ls-remote` shows the `v<version>` tag naming that commit and no branch of that name, and the fetched file matches the sha256. The bundle must need storefront 1.7.0 or newer, use only appliable kinds, pin every image by digest with its registry and without image triggers, keep `AUTH_MODE` in preserve-env (not in a ConfigMap the bundle resets), and not be a `--preview` bundle. Every pinned tag must still resolve to its digest. For each of the row's minors, the plugin image storefront 1.7 runs (`imageForRow`) must be the row's `image` as written and resolve to the bundle's plugin digest, and the bundle's plugin must be the row's version. The tool needs `spec.security`. Each release is its own bundle (`<tool> deploy/bundle.yaml@v<version>`) with the usual profile, baseline and declaration checks; until it has entries of its own it uses the newest earlier release's, else the tool's (so a release identical to the last reviewed one passes); `--mark-reviewed <tool>` records them. A release on `origin/main` never changes: a PR that changes a published row's `deployURL` or `deploySHA256` fails. Another remote URL, or a failed lookup or fetch, fails `--strict`. A row must not set both `deployYAML` and `deployURL` (`seed.js` refuses rows with `deployYAML`: the API can't carry it). Only pod-template images are pinned and checked: images a backend starts at runtime (named in env vars or ConfigMaps) are not, so name them in `spec.security` and keep them public.
 - **Nightly CI** re-runs these checks on main, and `yarn check-api` fails when the public API serves a tool, version, `deployUrl`, plugin image or dropped `minStorefront` the catalog doesn't have: clusters install from the API, not from this repository.
@@ -195,18 +195,16 @@ A tool with companions can release without a storefront release: the module publ
 
 ## New extension / Add must go Ready
 
-**Add** creates Namespace, ConsolePlugin, and appends `spec.plugins` even when the plugin **never becomes Ready**. **Open** then 404s: href is registered, no plugin bundle (typical: nginx **ImagePullBackOff** / `manifest unknown`).
+The rules for extensions (images, manifests, backends, `spec.security`, releases, the catalog pull request, testing) are in `docs/extension-standard.md`; keep it in step with this file when the engine, the catalog schema or CI changes. What matters on the storefront side:
 
-Before shipping a tile, agents MUST:
+1. **Add doesn't wait for Ready.** Add applies the manifests, records the install and enables the ConsolePlugin; a plugin whose image can't be pulled (`ImagePullBackOff`, `manifest unknown`) is still "added", and **Open** 404s. Don't add a code path that reports more than that.
+2. **Catalog images are public combined tags** (`<semver>-ocp<minor>`, both minors). `validate-catalog.sh` checks every listed tag anonymously; community Add has no pull secret.
+3. **Manifests come from the row** (`deploySHA256` + `deployURL`, or inline `deployYAML`), else the bundled `catalog/deploy/oct-<name>.yaml` (`BUNDLED_DEPLOY`), else `generatePluginManifests`. Every existing plugin-only tool has a bundled file: its releases bump the file's plugin image in the catalog PR (`validate-catalog.sh` step 5), and other changes to it ship with a storefront release. A tool's file is frozen once it releases module-owned bundles. New tools get generated manifests or release module-owned bundles; don't add new files to `catalog/deploy/`.
+4. **`spec.href` must match the extension's `console-extensions.json`.** For example `oct-baremetal`: `/baremetal/nodes`; `oct-network-bond`: `/community-tools/network/bond`.
+5. **Bare Metal Hosts Add** checks Metal3 `Provisioning/provisioning-configuration` `spec.watchAllNamespaces`. If missing/false, the Add dialog warns and can patch `true` with the user’s console token (recommended switch, default on). Do not grant cluster-admin to a plugin ServiceAccount for this. After adding it, also confirm `discovery-service` is Running and PVC `image-cache` (100Gi) is Bound.
+6. **StorageClass picker:** Add shows one when the manifest it can read without fetching (bundled or inline) has a PVC; the default comes from `spec.storageClassName`, else the PVC annotation `communitytools.io/storage-class`, else the cluster default. Fetched bundles get `spec.storageClassName`, else the annotation, else the cluster default.
 
-1. **Catalog image tag exists and is public.** `spec.versions[].image` (and every sidecar the bundle pulls) must pull anonymously. Community Add has **no pull secret**.
-2. **Publish the combined tag the catalog lists.** `<semver>-ocp<major.minor>`. Do not list `:1.1.0` or `:4.22` as the install image. That mismatch is what caused Add-success / Open-404.
-3. **Bundle is complete.** Add applies `catalog/deploy/oct-<name>.yaml` (register in `BUNDLED_DEPLOY`) or generated Namespace/Deployment/Service/ConsolePlugin only. Include every PVC, volume, RBAC, Service, and sidecar the Deployments need. **Precreate required PVCs in the bundle** (Add creates them before Deployments). `oct-baremetal` needs PVC `image-cache` (100Gi). Omit `storageClassName` for the cluster default; Add shows a StorageClass dropdown when the YAML has a PVC. Optional PVC annotation `communitytools.io/storage-class` or CommunityTool `spec.storageClassName`.
-4. **`spec.href` matches `console-extensions.json`.** `oct-baremetal`: `/baremetal/nodes`. `oct-network-bond`: `/community-tools/network/bond`. `oct-banner`: `/community-tools/management/banner`. `oct-windows-builder`: `/community-tools/compute/windows-builder` unless those routes changed.
-5. **Add success is not Ready.** Confirm the plugin Deployment is Running before calling the tile done. For Bare Metal Hosts, also confirm `discovery-service` is Running and `image-cache` is Bound.
-6. **Bare Metal Hosts Add** checks Metal3 `Provisioning/provisioning-configuration` `spec.watchAllNamespaces`. If missing/false, the Add dialog warns and can patch `true` with the user’s console token (recommended switch, default on). Do not grant cluster-admin to a plugin ServiceAccount for this.
-
-Canonical checklist: `docs/extension-standard.md`. Do not `oc apply` unless asked.
+Do not `oc apply` unless asked.
 
 ## No environment-specific hardcoding
 
@@ -236,7 +234,7 @@ Import `@patternfly/react-core` ^6. Do not import PatternFly CSS. Prefix CSS `ct
 
 ```bash
 yarn install
-yarn verify   # ts-check, check-i18n, check-repo, build (same as CI)
+yarn verify   # ts-check, check-i18n, check-repo, unit tests, build (as CI does, plus yarn security-check --strict)
 ```
 
 `yarn check-i18n --fix` adds missing translation keys. Contributor workflow and the maintainer-only release steps: [CONTRIBUTING.md](CONTRIBUTING.md).

@@ -20,6 +20,10 @@ kind: Deployment
 metadata:
   name: oct-example-backend
   namespace: oct-example
+  annotations:
+    # A storefront update keeps the cluster's value of these env vars (storefront 1.7+),
+    # so it never undoes an admin's auth mode. CI requires AUTH_MODE here in release bundles.
+    communitytools.io/preserve-env: "AUTH_MODE"
 spec:
   selector:
     matchLabels:
