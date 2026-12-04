@@ -39,6 +39,12 @@
       "workload-hardening Deployment/benchmark-runner",
       "workload-hardening Deployment/oct-storage-bench"
     ],
+    "oct-storage-bench deploy/bundle.yaml@v0.2.2": [
+      "rbac-cluster-workload-create ClusterRole/oct-storage-bench-rados",
+      "rbac-unbound-clusterrole ClusterRole/oct-storage-bench-rados",
+      "workload-hardening Deployment/benchmark-runner",
+      "workload-hardening Deployment/oct-storage-bench"
+    ],
     "oct-storefront deploy/upgrade.yaml": [
       "backend-no-networkpolicy bundle",
       "rbac-binds-broad-group RoleBinding/community-tools-policy-reader",
