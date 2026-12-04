@@ -1,0 +1,26 @@
+# Registers the plugin with the console. The proxy forwards the signed-in user's token
+# to the backend (authorization: UserToken), so the backend can check the caller's
+# permissions. The plugin calls the backend at
+# /api/proxy/plugin/oct-example/backend/<path>.
+apiVersion: console.openshift.io/v1
+kind: ConsolePlugin
+metadata:
+  name: oct-example
+spec:
+  displayName: Example (Community Tools)
+  backend:
+    type: Service
+    service:
+      name: oct-example
+      namespace: oct-example
+      port: 9443
+      basePath: /
+  proxy:
+    - alias: backend
+      authorization: UserToken
+      endpoint:
+        type: Service
+        service:
+          name: oct-example-backend
+          namespace: oct-example
+          port: 9443

@@ -471,7 +471,8 @@ if (strictFailed && !asJson) {
     console.log(
       '  x A bundle changed since its declaration was reviewed (see "Declaration drift"). Read the bundle diff, make sure spec.security\n' +
         '    still describes what it does (Routes, RBAC, runtime-created objects, new CRD fields that expose things), then run\n' +
-        '    yarn security-check --mark-reviewed <tool>.',
+        '    yarn security-check --mark-reviewed <tool> (with --local-bundles, as in the check, before a module release\'s tag is pushed),\n' +
+        '    and run this check again.',
     );
   }
 }

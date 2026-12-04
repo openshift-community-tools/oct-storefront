@@ -1,0 +1,93 @@
+# Example catalog entry for a tool with a backend that releases its own bundle
+# (docs/extension-standard.md in oct-storefront). It goes into the storefront, not into
+# your repository: copy it to oct-storefront catalog/tools/oct-<name>.yaml (the file is
+# named after metadata.name), run scripts/gen-catalog.py there, and commit both files.
+#
+# A plugin-only tool (no backend, no companions) drops spec.security.backend and rbac,
+# and its rows carry only version, channel, openshift, image and gitRef: for a new tool
+# the storefront then generates the plugin's Namespace, Deployment, Service,
+# NetworkPolicy and ConsolePlugin itself (existing tools install from their file in the
+# storefront's catalog/deploy/).
+apiVersion: communitytools.io/v1alpha1
+kind: CommunityTool
+metadata:
+  name: oct-example # oct-<name>: the catalog id, also the stats key
+spec:
+  displayName: Example
+  description: >-
+    One or two sentences about what the tool does. Community project, not
+    officially supported by Red Hat.
+  category: management # compute | storage | network | management
+  source: community
+  # The tool's repository. A tool whose rows install a module-owned bundle must live
+  # in github.com/openshift-community-tools: CI accepts bundles only from there.
+  git: https://github.com/openshift-community-tools/oct-example
+  consolePlugin: oct-example # the ConsolePlugin name; also its namespace and plugin Deployment
+  # A route in the plugin's console-extensions.json; the tile's Open button goes there.
+  href: /community-tools/management/example
+  # A tile icon in the storefront: src/assets/tiles/oct-example.svg, registered in
+  # src/utils/tile-icons.ts. Not a URL.
+  icon: tiles/oct-example.svg
+  defaultChannel: stable
+  channels:
+    stable: {}
+  minOpenShift: "4.21"
+  # What the tool needs and why. The install review shows each reason next to the
+  # permission it explains; CI and the storefront derive what the manifests really do,
+  # and CI fails when this says less. Module-owned rows require it.
+  security:
+    schema: 1
+    level: namespaced # plugin | namespaced | cluster-read | cluster-write | privileged
+    summary: Lists and deletes the tool's Jobs in its own namespace, with your own permissions.
+    contact: https://github.com/openshift-community-tools/oct-example/security/advisories
+    backend:
+      services: [oct-example-backend] # Services behind the ConsolePlugin proxy
+      auth: ssar # backend-security-kit checks every caller
+      authModeDefault: enforce # the AUTH_MODE the Deployment ships
+      publicPaths: [] # routes served without a user, if any
+    network:
+      ingress: console-only # console-only | route | node
+      networkPolicy: true
+      routes: [] # [{ name: <Route name>, paths: [/images], why: "..." }]
+      egress: [] # [{ host: quay.io, why: "..." }]
+    rbac:
+      # The backend's own ServiceAccount has no RBAC: it acts as the caller. List every
+      # rule the bundle grants, with a why, e.g.
+      # - { apiGroups: [batch], resources: [jobs], verbs: [create], why: "..." }
+      rules: []
+    privileged:
+      scc: []
+      hostAccess: []
+      # What the tool creates at runtime outside its own namespace, cluster-scoped objects
+      # and RBAC grants, labelled communitytools.io/extension: oct-example. Objects in its
+      # own namespace need no entry. name is free text ("per nested cluster" for generated
+      # names). Quote name, cleanup and why when they contain a comma or a colon: in a flow
+      # mapping a comma ends the value. For example:
+      # - { kind: RoleBinding, name: "oct-example, in each namespace you pick", cleanup: "oc delete rolebinding oct-example -n <namespace>", why: "Lets the backend read Jobs there; created with your permissions." }
+      runtimeCreates: []
+    secrets:
+      access: none # none | namespaced | cluster
+    supplyChain:
+      digestPinned: true # the release bundle pins every image by digest
+      signed: none
+  # One row per OpenShift minor and release, newest first. render-module-bundle.sh
+  # prints the rows of a module-owned release; paste them unchanged. Both rows of a
+  # release share deployURL, deploySHA256 and minStorefront. Image tags are
+  # <semver>-ocp<minor>, public, and the same build for both minors.
+  versions:
+    - version: "0.1.0"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-example:0.1.0-ocp4.21
+      gitRef: v0.1.0
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-example/<commit the v0.1.0 tag names>/deploy/bundle.yaml
+      deploySHA256: "<sha256 of that file, printed by render-module-bundle.sh>"
+      minStorefront: "1.7.0"
+    - version: "0.1.0"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-example:0.1.0-ocp4.22
+      gitRef: v0.1.0
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-example/<commit the v0.1.0 tag names>/deploy/bundle.yaml
+      deploySHA256: "<sha256 of that file, printed by render-module-bundle.sh>"
+      minStorefront: "1.7.0"

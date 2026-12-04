@@ -1,0 +1,13 @@
+# The backend's identity. Requests made for a user run with the user's own token
+# (backend-security-kit), so this ServiceAccount needs RBAC only for work the backend
+# does as itself, after checking the caller. Add that as a Role and RoleBinding in this
+# namespace (prefer them to a ClusterRole), declare every rule with a "why" in
+# spec.security.rbac, and remember that a binding's roleRef can never change on update:
+# to bind another role later, add a binding with a new name.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: oct-example-backend
+  namespace: oct-example
+  labels:
+    app.kubernetes.io/part-of: oct-example

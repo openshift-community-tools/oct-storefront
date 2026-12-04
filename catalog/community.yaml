@@ -1723,6 +1723,13 @@ spec:
         - { apiGroups: [batch], resources: [jobs], verbs: [get, create, delete], why: "Its own namespace: the Job that patches the ISO for unattended EFI boot." }
         - { apiGroups: [""], resources: [pods, pods/log], verbs: [get, list], why: "Its own namespace: its own pod (its image, for the Job), and the logs of the install VM's pod (progress) and the Job's pod (errors)." }
     secrets: { access: namespaced, why: "Creates and deletes the Autounattend Secret in its own namespace; never reads Secrets." }
+    privileged:
+      scc: []
+      hostAccess: []
+      runtimeCreates:
+        - { kind: DataVolume, name: "the golden disk, named after the build's disk (for example win2k22)", cleanup: "Kept when the tool is removed: it is the build's result. To delete it: oc -n openshift-virtualization-os-images delete datavolume/<disk>", why: "In openshift-virtualization-os-images (GOLDEN_IMAGE_NAMESPACE): the sysprepped golden disk that new VMs clone." }
+        - { kind: DataSource, name: "the build's disk name", cleanup: "Kept when the tool is removed. To delete it: oc -n openshift-virtualization-os-images delete datasource/<disk>", why: "In openshift-virtualization-os-images: what Windows Templates point at to find the golden disk." }
+        - { kind: Template, name: "an existing Windows Template it updates, or a custom one the user names (optional)", cleanup: "Kept when the tool is removed. A custom one: oc -n openshift delete template/<name>", why: "In openshift (TEMPLATE_NAMESPACE): points the Template at the golden disk's DataSource." }
   versions:
     - version: "1.0.0"
       channel: stable
