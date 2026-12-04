@@ -8,7 +8,8 @@ on:
   # their tags, bytes and image digests (security-check), that every listed image is still
   # public (validate-catalog), and that the public API, which clusters install from, serves
   # only catalog rows (check-api). Catches a moved tag, a deleted image or a stray API row
-  # after merge; storefront 1.7 clusters don't verify deploySHA256 themselves.
+  # after merge; storefront 1.7 clusters don't verify deploySHA256 themselves (1.8 does,
+  # with the sha the API serves next to deployUrl, which check-api compares too).
   schedule:
     - cron: '17 5 * * *'
   workflow_dispatch:

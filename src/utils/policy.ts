@@ -14,6 +14,7 @@
  * Pure module: no console SDK imports (shared with CI and unit tests).
  */
 import { load } from 'js-yaml';
+import { PLUGIN_ID } from './catalog-types';
 import { levelRank, SECURITY_LEVELS, SecurityLevel, SecurityProfile } from './security-profile';
 import type { SecuritySpec } from './security-spec';
 
@@ -219,6 +220,8 @@ export type InstallContext = {
   declared?: SecuritySpec;
   /** deployURL the YAML was fetched from, if any. */
   deployURL?: string;
+  /** The row's deploySHA256 when it pins that file (the storefront verified it from 1.8.0). */
+  deploySHA256?: string;
   /** Permissions added by an update (from rbacDiff). */
   rbacAdded?: { role: string; added: string[] }[];
   /** Set when the cluster's current RBAC couldn't be read, so rbacAdded is unknown. */
@@ -293,6 +296,13 @@ export function evaluate(basePolicy: Policy, ctx: InstallContext): Decision {
   if (policy.allowedDeployHosts.length && ctx.deployURL) {
     const host = hostOf(ctx.deployURL);
     if (!policy.allowedDeployHosts.includes(host)) add('deploy-host', 'block', `Install manifest comes from ${host || ctx.deployURL}, which is not an allowed host.`);
+  }
+  // A fetched manifest without a sha is whatever its URL serves today. The storefront's own
+  // rows are exempt: they install upgrade.yaml at the storefront's release tag, which CI checks.
+  // A review, not a block (storefront 2.0 may block it).
+  const selfRow = ctx.toolId === PLUGIN_ID && !external;
+  if (ctx.deployURL && !ctx.deploySHA256 && !selfRow) {
+    add('manifest-unpinned', 'review', `The install manifest (${ctx.deployURL}) is not pinned by sha256, so the storefront can't check that it is the file that was published: check the manifests below.`);
   }
   const widened = (ctx.rbacAdded || []).filter((r) => r.added.length);
   if (ctx.action === 'update' && widened.length) {

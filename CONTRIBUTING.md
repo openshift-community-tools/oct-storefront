@@ -90,6 +90,10 @@ Then:
 
 Keep `catalog/deploy/oct-<name>.yaml` as it is: older versions still install from it.
 
+Storefront 1.8 and later check the bundle's sha256 before installing it and run the images it
+pins, the plugin's included. Storefront 1.7.0 doesn't check the sha and runs the plugin by the
+row's tag, which is why CI checks that the tag resolves to the bundle's plugin digest.
+
 ## Changing the storefront
 
 Build your image and push it to a registry you own (public, or add a pull secret):

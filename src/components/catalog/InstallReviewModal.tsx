@@ -200,6 +200,16 @@ export const InstallReviewModal: FC<{
             </LabelGroup>
             <p className="ct-review-muted">{m.levelText}</p>
             {m.summary ? <p>{m.summary}</p> : null}
+            {m.manifest ? (
+              <p className="ct-review-muted">
+                {t('Manifest:')} <code>{m.manifest.url}</code>,{' '}
+                {!m.manifest.sha256
+                  ? t('not pinned by sha256')
+                  : m.manifest.verified
+                    ? t('sha256 {{sha}} verified', { sha: m.manifest.sha256 })
+                    : t('sha256 {{sha}} matches the catalog', { sha: m.manifest.sha256 })}
+              </p>
+            ) : null}
           </StackItem>
 
           <Section title={t('Capabilities Findings')}>

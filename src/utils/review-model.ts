@@ -37,7 +37,17 @@ export type ReviewModel = {
   rbacRemoved: string[];
   /** Objects the declaration says the plugin creates at runtime (not in the YAML). */
   runtimeCreates: string[];
+  /**
+   * Where the manifests were fetched from, if they were. `sha256` (the first 12 hex
+   * characters) is set when the row pins the file and the fetched bytes matched it.
+   * `verified`: the row is also exactly the storefront's bundled catalog row, so the sha is
+   * the one this storefront shipped; otherwise it only matches the (synced) catalog's.
+   */
+  manifest?: { url: string; sha256?: string; verified: boolean };
 };
+
+/** How many hex characters of a verified sha256 the review shows. */
+const SHORT_SHA = 12;
 
 const GATE_ORDER: Record<string, number> = { block: 0, review: 1, warn: 2, allow: 3 };
 const SEVERITY_ORDER: Record<string, number> = { high: 0, warn: 1, info: 2 };
@@ -86,6 +96,7 @@ export function buildReview(input: {
   declared?: SecuritySpec;
   decision: Decision;
   rbacChanges?: { role: string; added: string[]; removed: string[] }[];
+  manifest?: { url: string; sha256?: string; bundled: boolean };
 }): ReviewModel {
   const { profile, declared, decision } = input;
   const declaredRules = declared?.rbac?.rules;
@@ -150,5 +161,12 @@ export function buildReview(input: {
     runtimeCreates: (declared?.privileged?.runtimeCreates || []).map(
       (o) => `${o.kind}/${o.name}${o.why ? `: ${o.why}` : ''}${o.cleanup ? ` (cleanup: ${o.cleanup})` : ''}`,
     ),
+    manifest: input.manifest
+      ? {
+          url: input.manifest.url,
+          sha256: input.manifest.sha256 ? input.manifest.sha256.slice(0, SHORT_SHA) : undefined,
+          verified: Boolean(input.manifest.sha256 && input.manifest.bundled),
+        }
+      : undefined,
   };
 }

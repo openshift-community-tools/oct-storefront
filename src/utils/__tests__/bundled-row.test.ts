@@ -51,6 +51,26 @@ describe('matchesBundledRow (review finding B3)', () => {
   it('rejects tools that are not bundled at all', () => {
     expect(matchesBundledRow({ ...tool, metadata: { name: 'oct-not-bundled' } }, row)).toBe(false);
   });
+
+  describe('a module-owned row pinned by deploySHA256 (P1-E)', () => {
+    const sb = bundledCommunityTools().find((t) => t.metadata.name === 'oct-storage-bench')!;
+    const pinned = sb.spec.versions!.find((v) => v.deploySHA256)!;
+    const merged = { ...pinned, openshift: ['4.21', '4.22'] as unknown as string[] };
+
+    it('counts as bundled with the same sha (in either case), also in the synced shape', () => {
+      expect(matchesBundledRow(sb, pinned)).toBe(true);
+      expect(matchesBundledRow(sb, { ...pinned, deploySHA256: pinned.deploySHA256!.toUpperCase() })).toBe(true);
+      expect(matchesBundledRow(sb, merged, '4.21')).toBe(true);
+    });
+    it('is unverified with another sha, or none', () => {
+      expect(matchesBundledRow(sb, { ...pinned, deploySHA256: 'f'.repeat(64) })).toBe(false);
+      expect(matchesBundledRow(sb, { ...pinned, deploySHA256: undefined })).toBe(false);
+      expect(matchesBundledRow(sb, { ...merged, deploySHA256: undefined }, '4.22')).toBe(false);
+    });
+    it("a sha the bundled row doesn't have makes a row unverified too", () => {
+      expect(matchesBundledRow(tool, { ...row, deploySHA256: 'a'.repeat(64) })).toBe(false);
+    });
+  });
 });
 
 describe('telemetryPolicy', () => {

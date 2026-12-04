@@ -1,7 +1,7 @@
 /** scripts/check-api.ts against fixture API responses (no network). */
 import { describe, expect, it } from 'vitest';
 import type { CommunityTool } from '../../src/utils/catalog-types';
-import { apiProblems } from '../check-api';
+import { API_SHA_SINCE, apiProblems } from '../check-api';
 
 const Q = 'quay.io/openshift-community-tools/oct-x';
 const URL = `https://raw.githubusercontent.com/openshift-community-tools/oct-x/${'c'.repeat(40)}/deploy/bundle.yaml`;
@@ -41,6 +41,44 @@ describe('apiProblems', () => {
         "oct-x 1.3.0: on OpenShift 4.22 the API's row runs quay.io/someone/oct-x:1.3.0-ocp4.22, the catalog's " + `${Q}:1.3.0-ocp4.22`,
       ]);
     }
+  });
+
+  describe('deploySHA256 (checked by storefront 1.8)', () => {
+    const SHA = 'a'.repeat(64);
+    const PINNED = [{ metadata: { name: 'oct-x' }, spec: { displayName: 'X', consolePlugin: 'oct-x', versions: [row('4.21', { deploySHA256: SHA }), row('4.22', { deploySHA256: SHA })] } }] as unknown as CommunityTool[];
+
+    it("accepts the catalog's sha, in either spelling", () => {
+      expect(apiProblems(PINNED, api({ deploySHA256: SHA }), { apiVersion: API_SHA_SINCE })).toEqual([]);
+      expect(apiProblems(PINNED, api({ deploySha256: SHA.toUpperCase() }), { apiVersion: API_SHA_SINCE })).toEqual([]);
+      expect(apiProblems(TOOLS, api({ deploySHA256: null }), { apiVersion: API_SHA_SINCE })).toEqual([]);
+    });
+
+    it('refuses another sha, a sha the catalog has none for, and a sha without a URL, whatever the API version', () => {
+      const other = 'b'.repeat(64);
+      expect(apiProblems(PINNED, api({ deploySHA256: other }))).toEqual([`oct-x 1.3.0: the API's deploySHA256 ${other} is not the catalog's (${SHA})`]);
+      expect(apiProblems(TOOLS, api({ deploySHA256: other }))).toEqual([`oct-x 1.3.0: the API's deploySHA256 ${other} is not the catalog's (none)`]);
+      expect(apiProblems(PINNED, api({ deployUrl: null, deploySHA256: SHA }))).toEqual(['oct-x 1.3.0: the API serves a deploySHA256 without a deployUrl']);
+    });
+
+    const missing = "oct-x 1.3.0: the API serves the deployUrl without the catalog's deploySHA256 (re-seed the tool)";
+
+    it('a missing sha is only a note while /health says the API is older than 1.4.0', () => {
+      const notes: string[] = [];
+      expect(apiProblems(PINNED, api(), { apiVersion: '1.3.0', notes })).toEqual([]);
+      expect(notes).toEqual([`${missing}; accepted while the API is older than 1.4.0 (1.3.0)`]);
+    });
+
+    it('fails from API 1.4.0, when the version is unknown, or when any API row carries a sha (schema v7)', () => {
+      expect(apiProblems(PINNED, api(), { apiVersion: '1.4.0' })).toEqual([missing]);
+      expect(apiProblems(PINNED, api(), { apiVersion: '1.10.2' })).toEqual([missing]);
+      expect(apiProblems(PINNED, api())).toEqual([missing]);
+      expect(apiProblems(PINNED, api(), { apiVersion: '' })).toEqual([missing]);
+      const other = { id: 'oct-y', versions: [{ version: '1.0.0', deployUrl: URL, deploySHA256: SHA }] };
+      const tools = [...PINNED, { metadata: { name: 'oct-y' }, spec: { displayName: 'Y', consolePlugin: 'oct-y', versions: [{ version: '1.0.0', openshift: '4.22', deployURL: URL, deploySHA256: SHA }] } }] as unknown as CommunityTool[];
+      const notes: string[] = [];
+      expect(apiProblems(tools, { extensions: [...api().extensions, other] }, { apiVersion: '1.3.0', notes })).toEqual([missing]);
+      expect(notes).toEqual([]);
+    });
   });
 
   it('fails on a response that is not a catalog', () => {

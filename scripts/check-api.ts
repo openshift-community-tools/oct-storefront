@@ -9,24 +9,54 @@
  * catalog's deployURL for that version, the plugin image storefronts run on each minor
  * (imageForRow) must be the catalog's, and a catalog minStorefront must be kept.
  *
+ * deploySHA256 (storefronts verify it from 1.8.0): an API sha must be the catalog's for
+ * that deployUrl. A missing one, where the catalog pins the URL, fails once the API can
+ * carry it: /health says worker 1.4.0 or newer (schema v7), or any of its rows carries a
+ * sha. Only an API that /health says is older gets a note instead, so the nightly doesn't
+ * go red before the worker release; an unreadable /health counts as new (fails closed).
+ * Without the API's sha, 1.8 clusters still pin the rows their own catalog has, but not
+ * module releases that came out after their storefront.
+ *
  *   yarn check-api [url]    default https://api.octools.net/v1/catalog
  */
 import { execFileSync } from 'child_process';
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { CommunityTool, imageForRow, openshiftList, ToolVersion } from '../src/utils/catalog-types';
+import { CommunityTool, compareSemver, imageForRow, openshiftList, ToolVersion } from '../src/utils/catalog-types';
 import { parseToolList } from '../src/utils/parse-tools';
 
-type ApiRow = { version?: unknown; openshift?: unknown; image?: unknown; deployUrl?: unknown; deployURL?: unknown; minStorefront?: unknown };
+type ApiRow = {
+  version?: unknown;
+  openshift?: unknown;
+  image?: unknown;
+  deployUrl?: unknown;
+  deployURL?: unknown;
+  deploySHA256?: unknown;
+  deploySha256?: unknown;
+  minStorefront?: unknown;
+};
+
+/** The first worker release whose catalog carries deploySHA256 (octools-stats-worker schema v7). */
+export const API_SHA_SINCE = '1.4.0';
+
+export type ApiCheckOptions = {
+  /** The API's version (/health). Unknown (unset) counts as API_SHA_SINCE or newer. */
+  apiVersion?: string;
+  /** Collects what is worth saying but doesn't fail. */
+  notes?: string[];
+};
 type Api = { extensions?: { id?: unknown; versions?: ApiRow[] }[] };
 
 const str = (v: unknown) => (typeof v === 'string' ? v : v === undefined || v === null ? '' : String(v));
 
 /** What the API serves that no catalog row (as CI checked it) does. */
-export function apiProblems(tools: CommunityTool[], api: unknown): string[] {
+export function apiProblems(tools: CommunityTool[], api: unknown, opts: ApiCheckOptions = {}): string[] {
   const exts = (api as Api)?.extensions;
   if (!Array.isArray(exts)) return ['the API response has no extensions list'];
   const problems: string[] = [];
+  // A sha on any API row proves the API carries the field, whatever /health says.
+  const apiHasSha = exts.some((e) => (Array.isArray(e?.versions) ? e.versions : []).some((r) => str(r?.deploySHA256 ?? r?.deploySha256)));
+  const shaRequired = !opts.apiVersion || apiHasSha || compareSemver(opts.apiVersion, API_SHA_SINCE) >= 0;
   for (const ext of exts) {
     const id = str(ext?.id);
     const tool = tools.find((t) => t.metadata.name === id);
@@ -43,7 +73,19 @@ export function apiProblems(tools: CommunityTool[], api: unknown): string[] {
         continue;
       }
       const url = str(r.deployUrl ?? r.deployURL);
-      if (url && !rows.some((v) => v.deployURL === url)) problems.push(`${at}: the API's deployUrl ${url} is not the catalog's (${rows[0].deployURL || 'none'})`);
+      const urlRow = rows.find((v) => v.deployURL === url);
+      if (url && !urlRow) problems.push(`${at}: the API's deployUrl ${url} is not the catalog's (${rows[0].deployURL || 'none'})`);
+      const sha = str(r.deploySHA256 ?? r.deploySha256).toLowerCase();
+      const catalogSha = (urlRow?.deploySHA256 || '').toLowerCase();
+      if (sha && !url) problems.push(`${at}: the API serves a deploySHA256 without a deployUrl`);
+      else if (urlRow && sha !== catalogSha) {
+        if (sha) problems.push(`${at}: the API's deploySHA256 ${sha} is not the catalog's (${catalogSha || 'none'})`);
+        else {
+          const missing = `${at}: the API serves the deployUrl without the catalog's deploySHA256 (re-seed the tool)`;
+          if (shaRequired) problems.push(missing);
+          else opts.notes?.push(`${missing}; accepted while the API is older than ${API_SHA_SINCE} (${opts.apiVersion})`);
+        }
+      }
       const min = rows.find((v) => v.minStorefront)?.minStorefront;
       if (min && str(r.minStorefront) !== min) problems.push(`${at}: the API's minStorefront ${str(r.minStorefront) || '(none)'} is not the catalog's ${min}`);
       const apiRow = { version, openshift: Array.isArray(r.openshift) ? r.openshift.map(str) : str(r.openshift), image: str(r.image) } as ToolVersion;
@@ -71,7 +113,19 @@ if (require.main === module) {
     console.error(`check-api: can't read ${url}: ${String((e as { stderr?: string }).stderr || (e as Error).message).trim().split('\n')[0]}`);
     process.exit(1);
   }
-  const problems = apiProblems(tools, api);
+  // The API's version decides whether it must carry deploySHA256. Unreadable counts as new:
+  // the catalog was read, so a missing sha then fails instead of passing unnoticed.
+  let apiVersion: string | undefined;
+  const notes: string[] = [];
+  try {
+    const health = JSON.parse(execFileSync('curl', ['-fsS', '--proto', '=https', '--max-time', '15', new URL('/health', url).toString()], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
+    apiVersion = typeof health?.version === 'string' && health.version.trim() ? health.version.trim() : undefined;
+  } catch {
+    /* unknown */
+  }
+  if (!apiVersion) notes.push(`can't read the API's version from /health, so deploySHA256 is required as from API ${API_SHA_SINCE}`);
+  const problems = apiProblems(tools, api, { apiVersion, notes });
+  notes.forEach((n) => console.log(`  note: ${n}`));
   if (problems.length) {
     console.log(`The public API serves rows CI didn't check (${url}):`);
     problems.forEach((p) => console.log(`  x ${p}`));

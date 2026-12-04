@@ -6,7 +6,7 @@ This repository is the **storefront**: left-nav **Community Tools** and category
 
 - **Plugin ID:** `oct-storefront`
 - **OpenShift:** 4.22 (PatternFly 6)
-- **Images:** `quay.io/openshift-community-tools/oct-storefront:1.7.0-ocp4.22` (plugin UI; also publish `:1.7.0-ocp4.21`) and `quay.io/openshift-community-tools/oct-storefront-catalog:1.2.0-ocp4.22` / `-ocp4.21` (catalog-service; no webpack UI)
+- **Images:** `quay.io/openshift-community-tools/oct-storefront:1.8.0-ocp4.22` (plugin UI; also publish `:1.8.0-ocp4.21`) and `quay.io/openshift-community-tools/oct-storefront-catalog:1.2.0-ocp4.22` / `-ocp4.21` (catalog-service; no webpack UI)
 
 ## Install (one command)
 
@@ -24,7 +24,7 @@ Then:
 
 This apply installs **only** the storefront. It does **not** install `oct-baremetal` or `oct-network-bond`.
 
-Apply creates ConfigMap `community-tools-cache` empty: the storefront seeds it on the first hub load from the catalog bundled in its image and refreshes it from the public catalog, so re-applying never changes the tile list. **Plugin code** (Choose version, tile icons, copy) lives in the webpack image and changes only when the Deployment **image tag** in `install.yaml` changes. Keep `imagePullPolicy` IfNotPresent. Do not retag the only install tag to ship new JS — bump storefront semver and point `install.yaml` at a new combined tag (for example `1.2.3-ocp4.22`). A catalog-only commit reaches clusters through the public catalog once it is seeded (within the 1 h sync), not through apply, and never changes storefront **chrome**.
+Apply creates ConfigMaps `community-tools-cache` and `community-tools-external` empty: the storefront seeds the cache on the first hub load from the catalog bundled in its image and refreshes it from the public catalog, and writes the external tools list when you add one, so re-applying changes neither the tile list nor your external tools. Re-applying over a storefront installed with an older `install.yaml` (before 1.8.0) removes, once, the keys that file set: the catalog cache is seeded again (download counts, ratings and installed versions are kept), but the external tools list is emptied. To keep it, first run `oc -n oct-storefront annotate configmap community-tools-external kubectl.kubernetes.io/last-applied-configuration-`. **Plugin code** (Choose version, tile icons, copy) lives in the webpack image and changes only when the Deployment **image tag** in `install.yaml` changes. Keep `imagePullPolicy` IfNotPresent. Do not retag the only install tag to ship new JS — bump storefront semver and point `install.yaml` at a new combined tag (for example `1.2.3-ocp4.22`). A catalog-only commit reaches clusters through the public catalog once it is seeded (within the 1 h sync), not through apply, and never changes storefront **chrome**.
 
 ## Architecture
 

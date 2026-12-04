@@ -33,7 +33,7 @@ import {
   PreparedInstall,
   detectInstalledVersion,
   enableExtension,
-  installBlocker,
+  installBlock,
   ensureCacheSeeded,
   externalToolsFromCache,
   installedFromCache,
@@ -260,7 +260,7 @@ export function useCatalog(category: ToolCategory) {
             ? storefrontTileVersion(deployedStorefrontVersion, installedMap[PLUGIN_ID]?.version)
             : installedMap[t.metadata.name]?.version || (enabled || pluginNames.has(plugin) ? detected[t.metadata.name] : undefined);
         const newer = pickAvailableUpdate(t.spec, installedVersion, clusterVersion);
-        const blocked = newer ? installBlocker(t, newer) : '';
+        const blocked = newer ? installBlock(t, newer) : undefined;
         const picked = pickToolVersion(t.spec, clusterVersion);
         return {
           id: t.metadata.name,
@@ -271,7 +271,7 @@ export function useCatalog(category: ToolCategory) {
           enabledUnknown: Boolean(consoleLoadError) && !enabled,
           installedVersion,
           updateAvailable: blocked ? undefined : newer,
-          updateBlocked: blocked && newer?.version ? { version: newer.version, reason: blocked } : undefined,
+          updateBlocked: blocked && newer?.version ? { version: newer.version, ...blocked } : undefined,
           compatibleSemvers: compatibleSemvers(t.spec, clusterVersion),
           securityLevel: levelOf(peekDeployYaml(t, picked.version), ownsStorefrontNamespace(t)),
           publicOnly: t.spec.source === 'community' && !bundledIds.has(t.metadata.name),

@@ -75,6 +75,50 @@ export function bundleBlocker(displayName: string, pluginName: string, bundled: 
   return '';
 }
 
+/** A row's deploySHA256: 64 hex characters (CI writes lowercase). */
+export const SHA256_HEX = /^[0-9a-f]{64}$/i;
+
+/**
+ * sha256 (lowercase hex) of a manifest's text as UTF-8 bytes, with Web Crypto. For a
+ * file that is valid UTF-8 these are exactly the file's bytes: catalog-service returns
+ * them as a JSON string and the browser decodes it (see verifyBundleSha256). Throws when
+ * Web Crypto is unavailable (it needs a secure context, and the console is served over HTTPS).
+ */
+export async function bundleSha256(text: string): Promise<string> {
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) {
+    throw new Error("This browser can't compute sha256 (Web Crypto needs the console to be served over HTTPS), so the manifest can't be verified.");
+  }
+  const digest = await subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/**
+ * Throws unless `text`, the manifest fetched from `url`, has sha256 `want` (the row's
+ * deploySHA256). Hash the text as fetched, before anything parses or re-serializes it.
+ *
+ * The bytes: catalog-service reads the file (Go's transport undoes gzip; nothing else
+ * changes the body) and returns it as a JSON string. Go's encoder keeps valid UTF-8 as it is
+ * (CR, LF, a BOM and `<>&` survive, escaped or not, and JSON.parse restores them) and
+ * replaces invalid bytes with U+FFFD. The browser decodes the JSON as UTF-8, and the BOM it
+ * strips can only be at the start of the body, which is `{`. So for a valid UTF-8 file,
+ * TextEncoder gives back exactly the file's bytes, and the hash equals `sha256sum` of the
+ * file, which is what CI and the render script compute (CI also requires valid UTF-8). A
+ * file that isn't valid UTF-8 comes back altered and fails here: closed, never applied.
+ */
+export async function verifyBundleSha256(text: string, want: string, url: string): Promise<void> {
+  const expected = want.trim().toLowerCase();
+  if (!SHA256_HEX.test(expected)) {
+    throw new Error(`The catalog's deploySHA256 for ${url} is not a sha256 (64 hex characters): "${want}". Nothing was installed.`);
+  }
+  const got = await bundleSha256(text);
+  if (got !== expected) {
+    throw new Error(
+      `The manifest at ${url} has sha256 ${got}, but the catalog pins ${expected}. It isn't the reviewed file, so nothing was installed.`,
+    );
+  }
+}
+
 /**
  * Why this storefront is too old for a catalog row that sets `minStorefront`, or ''.
  * Rows use it when their manifest needs something only newer storefronts can apply

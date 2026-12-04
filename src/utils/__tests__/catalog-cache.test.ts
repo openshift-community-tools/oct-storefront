@@ -305,6 +305,19 @@ describe('ensureCacheSeeded (F-12)', () => {
     expect(byPath['/data/bundled-version']).toBe(STOREFRONT_VERSION);
     expect(byPath['/data/stats.json']).toBe('{}');
   });
+
+  it('seeds again after a re-apply removed community.yaml, keeping stats.json and installed.json', async () => {
+    // oc apply of a newer install.yaml (data: {}) over a cache an older install.yaml created
+    // deletes community.yaml (it was in last-applied); the storefront's own keys stay.
+    const stats = '{"oct-a":{"downloads":3,"ratingSum":9,"ratingCount":2,"clusterRating":5}}';
+    cache({ 'stats.json': stats, 'installed.json': '{"oct-a":{"version":"1.0.0"}}', 'bundled-version': STOREFRONT_VERSION });
+    await ensureCacheSeeded();
+    const ops = patchOps(0);
+    const paths = ops.map((o) => o.path);
+    expect(paths).toContain('/data/community.yaml');
+    expect(paths).not.toContain('/data/stats.json');
+    expect(paths).not.toContain('/data/installed.json');
+  });
 });
 
 describe('refreshPublicCatalogIntoCache from an older tab (F-12)', () => {
