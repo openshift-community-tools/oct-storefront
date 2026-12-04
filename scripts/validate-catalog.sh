@@ -14,8 +14,9 @@
 #   7. Storefront self rows: present for STOREFRONT_VERSION, and deployURL is
 #      deploy/upgrade.yaml at the row's own gitRef (never a branch such as main)
 #   8. community.yaml is what scripts/gen-catalog.py generates from catalog/tools/
-#   9. deploy/install.yaml's community-tools-cache ConfigMap carries no catalog copy
-#      (the storefront seeds it from its bundled catalog)
+#   9. deploy/install.yaml's community-tools-cache and community-tools-external ConfigMaps
+#      carry no data (the storefront seeds the cache from its bundled catalog and writes
+#      the external tools list; data here would come back on every re-apply)
 #
 # Fails closed: a check that cannot run (bad YAML, missing Python module) stops the
 # script with a non-zero exit instead of reporting success. Catalog data reaches
@@ -397,19 +398,31 @@ elif ! python3 "$SCRIPT_DIR/gen-upgrade-yaml.py" --check; then
 else
   green "deploy/upgrade.yaml matches deploy/install.yaml"
 fi
-# A catalog in install.yaml goes stale and is put back on every re-apply; the storefront
-# seeds the cache from the catalog in its image (ensureCacheSeeded) instead.
-CACHE_KEYS=$(python3 - "$REPO_DIR/deploy/install.yaml" <<'PY'
+# The storefront's ConfigMaps hold cluster state: oc apply puts back whatever install.yaml
+# sets in them on every re-apply. A catalog there goes stale (the storefront seeds the cache
+# from the catalog in its image, ensureCacheSeeded); a tools.yaml there empties the cluster's
+# external tools. Both stay data: {}.
+CM_KEYS=$(python3 - "$REPO_DIR/deploy/install.yaml" <<'PY'
 import sys, yaml
 for d in yaml.safe_load_all(open(sys.argv[1])):
-    if isinstance(d, dict) and d.get("kind") == "ConfigMap" and (d.get("metadata") or {}).get("name") == "community-tools-cache":
-        print(" ".join(sorted(set(d.get("data") or {}) & {"community.yaml", "sync.json", "bundled-version", "stats.json", "installed.json"})))
+    if not isinstance(d, dict) or d.get("kind") != "ConfigMap":
+        continue
+    name = (d.get("metadata") or {}).get("name")
+    keys = sorted(set(d.get("data") or {}) | set(d.get("binaryData") or {}))
+    if name in ("community-tools-cache", "community-tools-external") and keys:
+        print(name, " ".join(keys))
 PY
 )
-if [[ -n "$CACHE_KEYS" ]]; then
-  error "deploy/install.yaml's community-tools-cache ConfigMap sets $CACHE_KEYS: leave its data empty (the storefront seeds it from its bundled catalog)"
+if [[ -n "$CM_KEYS" ]]; then
+  while read -r cm keys; do
+    if [[ "$cm" == community-tools-cache ]]; then
+      error "deploy/install.yaml's community-tools-cache ConfigMap sets $keys: leave its data empty (the storefront seeds it from its bundled catalog)"
+    else
+      error "deploy/install.yaml's community-tools-external ConfigMap sets $keys: leave its data empty (re-applying would empty the cluster's external tools)"
+    fi
+  done <<< "$CM_KEYS"
 else
-  green "deploy/install.yaml carries no catalog copy"
+  green "deploy/install.yaml carries no catalog copy and no external tools list"
 fi
 UNSUPPORTED=$(python3 - "$UPGRADE_YAML" "$REPO_DIR/src/utils/k8s-models.ts" <<'PY'
 import re, sys, yaml

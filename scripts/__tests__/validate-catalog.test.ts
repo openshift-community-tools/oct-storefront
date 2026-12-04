@@ -73,7 +73,8 @@ spec:
       image: quay.io/example/oct-quote-test:1.0.0-ocp4.22
 `;
 
-describe('validate-catalog.sh', () => {
+// Each test runs the script (python3 and a copy of the repository): give slow CI runners room.
+describe('validate-catalog.sh', { timeout: 30_000 }, () => {
   it('passes on the real catalog (storefront rows at their tags)', () => {
     const r = run(fixture());
     expect(r.out).toContain('OK:    catalog/community.yaml matches catalog/tools/');
@@ -277,6 +278,18 @@ ${text}`);
     writeFileSync(install, text.replace(/(name: community-tools-cache\n[\s\S]*?)data: \{\}\n/, '$1data:\n  community.yaml: |\n    kind: CommunityTool\n  sync.json: "{}"\n'));
     const r = run(dir);
     expect(r.out).toContain("ERROR: deploy/install.yaml's community-tools-cache ConfigMap sets community.yaml sync.json");
+    expect(r.code).toBe(1);
+  });
+
+  it("fails when deploy/install.yaml's external tools ConfigMap sets tools.yaml (a re-apply would empty the list)", () => {
+    const dir = fixture();
+    const install = join(dir, 'deploy', 'install.yaml');
+    const text = readFileSync(install, 'utf8');
+    expect(text).toMatch(/name: community-tools-external\n[\s\S]*?data: \{\}\n---/);
+    writeFileSync(install, text.replace(/(name: community-tools-external\n[\s\S]*?)data: \{\}\n/, '$1data:\n  tools.yaml: ""\n'));
+    const r = run(dir);
+    expect(r.out).toContain("ERROR: deploy/install.yaml's community-tools-external ConfigMap sets tools.yaml: leave its data empty");
+    expect(r.out).not.toContain("community-tools-cache ConfigMap sets");
     expect(r.code).toBe(1);
   });
 

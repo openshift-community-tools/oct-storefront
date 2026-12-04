@@ -10,7 +10,7 @@ export const CACHE_CONFIGMAP = 'community-tools-cache';
 export const EXTERNAL_CONFIGMAP = 'community-tools-external';
 export const PLUGIN_ID = 'oct-storefront';
 /** Running storefront version — single source of truth. Must match package.json consolePlugin.version. */
-export const STOREFRONT_VERSION = '1.7.0';
+export const STOREFRONT_VERSION = '1.8.0';
 export const CATALOG_PROXY = '/api/proxy/plugin/oct-storefront/catalog-service';
 export const DEFAULT_CHANNEL = 'stable';
 
@@ -89,8 +89,10 @@ export type ToolVersion = {
   /**
    * sha256 (64 lowercase hex) of the file at deployURL. Set on module-owned rows, whose
    * deployURL is a bundle the module publishes at its own release tag (AGENTS.md
-   * "Module-owned bundles"); CI fetches the file and checks it. The storefront doesn't
-   * verify it yet (1.7.0 drops the field).
+   * "Module-owned bundles"); CI fetches the file and checks it. From 1.8.0 the storefront
+   * verifies it too (resolveDeployYaml) and installs the bundle without the plugin image
+   * swap, with the images it pins; 1.7.0 ignores the field. Paired with deployURL: never one
+   * without the other's source.
    */
   deploySHA256?: string;
   deployYAML?: string;
@@ -175,8 +177,11 @@ export type CatalogItem = {
   enabledUnknown?: boolean;
   installedVersion?: string;
   updateAvailable?: ToolVersion;
-  /** Newer version this storefront cannot install yet (see installBlocker). */
-  updateBlocked?: { version: string; reason: string };
+  /**
+   * Newer version this storefront cannot install (see installBlock). storefrontFix: a
+   * newer storefront would install it (the tile says "update the storefront first").
+   */
+  updateBlocked?: { version: string; reason: string; storefrontFix: boolean };
   /** Distinct compatible semvers for this cluster, newest first. */
   compatibleSemvers?: string[];
   /**

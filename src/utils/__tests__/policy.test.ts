@@ -178,7 +178,8 @@ describe('evaluate: individual rules (enforce)', () => {
 
   it('allowedDeployHosts checks the manifest host', () => {
     const p = enforce('allowedDeployHosts: [raw.githubusercontent.com]');
-    expect(evaluate(p, ctx(plugin(), { deployURL: 'https://raw.githubusercontent.com/x/y.yaml' })).outcome).toBe('allow');
+    // Pinned, so only the host rule is in play (an unpinned manifest is reviewed: see P1-E below).
+    expect(evaluate(p, ctx(plugin(), { deployURL: 'https://raw.githubusercontent.com/x/y.yaml', deploySHA256: 'a'.repeat(64) })).outcome).toBe('allow');
     expect(evaluate(p, ctx(plugin(), { deployURL: 'https://evil.example/y.yaml' })).outcome).toBe('block');
   });
 
@@ -240,5 +241,33 @@ describe('review findings B3/B7: rows not from the bundled catalog', () => {
     expect(evaluate(p, ctx(profile, { unverifiedRow: true })).outcome).toBe('block');
     expect(evaluate(p, ctx(profile)).outcome).toBe('allow');
     expect(evaluate(p, ctx(profile, { source: 'external' })).reasons.map((r) => r.id)).not.toContain('public-catalog');
+  });
+});
+
+describe('a fetched manifest not pinned by sha256 (P1-E)', () => {
+  const profile = deriveProfile(PLUGIN_ONLY);
+  const url = 'https://raw.githubusercontent.com/example/oct-x/v1.0.0/deploy/bundle.yaml';
+  const ids = (p: Policy, extra: Partial<InstallContext>) => evaluate(p, ctx(profile, extra)).reasons.map((r) => r.id);
+
+  it('is reviewed, not blocked, even in enforce', () => {
+    const d = evaluate(policy('mode: enforce\nreview: never\n'), ctx(profile, { deployURL: url }));
+    expect(d.reasons).toEqual([{ id: 'manifest-unpinned', gate: 'review', message: expect.stringContaining(`The install manifest (${url}) is not pinned by sha256`) }]);
+    expect(d.outcome).toBe('review');
+    expect(d.review).toBe(true);
+  });
+
+  it('is not raised for a pinned manifest, an inline one, or the storefront\'s own rows', () => {
+    expect(ids(DEFAULT_POLICY, { deployURL: url, deploySHA256: 'a'.repeat(64) })).not.toContain('manifest-unpinned');
+    expect(ids(DEFAULT_POLICY, {})).not.toContain('manifest-unpinned');
+    expect(ids(DEFAULT_POLICY, { toolId: 'oct-storefront', deployURL: url })).not.toContain('manifest-unpinned');
+  });
+
+  it('applies to external tools too, including one named like the storefront', () => {
+    expect(ids(DEFAULT_POLICY, { source: 'external', deployURL: url })).toContain('manifest-unpinned');
+    expect(ids(DEFAULT_POLICY, { source: 'external', toolId: 'oct-storefront', deployURL: url })).toContain('manifest-unpinned');
+  });
+
+  it('is dropped with every other reason in mode off', () => {
+    expect(ids(policy('mode: off\n'), { deployURL: url })).toEqual([]);
   });
 });

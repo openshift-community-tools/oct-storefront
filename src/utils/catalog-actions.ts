@@ -26,7 +26,15 @@ import {
   ValidatingAdmissionPolicyBindingModel,
 } from './k8s-models';
 import { ADMISSION_PARAMS_CONFIGMAP, AdmissionBinding, AdmissionParams, parseAdmissionParams } from './policy-view';
-import { bundleBlocker, semverFromImage, storefrontBlocker } from './bundle-check';
+import {
+  bundleBlocker,
+  bundlePluginImage,
+  bundleVersion,
+  semverFromImage,
+  SHA256_HEX,
+  storefrontBlocker,
+  verifyBundleSha256,
+} from './bundle-check';
 import {
   CACHE_CONFIGMAP,
   CommunityTool,
@@ -343,7 +351,10 @@ export async function ensureCacheSeeded(): Promise<void> {
         : 'Seeded from the plugin bundle.',
     } as SyncStatus),
   };
-  if (needsSeed) {
+  // Only a cache without stats gets empty ones: re-applying deploy/install.yaml over a cache
+  // an older install.yaml created removes community.yaml (so this seeds again), but the
+  // local download counts and ratings in stats.json must survive that.
+  if (!existing?.data?.['stats.json']) {
     data['stats.json'] = '{}';
   }
   if (needsReseed && existing?.data?.['installed.json']) {
@@ -632,12 +643,51 @@ export async function setPluginEnabled(pluginName: string, enabled: boolean): Pr
  * come from a newer storefront. Plugin-only tools are unaffected.
  */
 export function installBlocker(tool: CommunityTool, version?: ToolVersion): string {
-  if (!version) return '';
+  return installBlock(tool, version)?.reason || '';
+}
+
+/** Why installBlocker refuses a version, and whether a newer storefront is the fix (the tile then says so). */
+export type InstallBlock = { reason: string; storefrontFix: boolean };
+
+/** installBlocker's reason, with whether updating the storefront would help; undefined when it can install it. */
+export function installBlock(tool: CommunityTool, version?: ToolVersion): InstallBlock | undefined {
+  if (!version) return undefined;
   const tooOld = storefrontBlocker(tool.spec.displayName, STOREFRONT_VERSION, version.minStorefront);
-  if (tooOld) return tooOld;
-  if (version.deployYAML?.trim() || version.deployURL) return '';
+  if (tooOld) return { reason: tooOld, storefrontFix: true };
+  const unpinnable = pinProblem(tool, version);
+  if (unpinnable) return { reason: unpinnable, storefrontFix: false };
+  if (version.deployYAML?.trim() || version.deployURL) return undefined;
   const bundled = BUNDLED_DEPLOY[tool.metadata.name] || BUNDLED_DEPLOY[tool.spec.consolePlugin];
-  return bundled ? bundleBlocker(tool.spec.displayName, tool.spec.consolePlugin, bundled, version.version) : '';
+  if (bundled) {
+    const reason = bundleBlocker(tool.spec.displayName, tool.spec.consolePlugin, bundled, version.version);
+    // Only a version newer than the bundle can come from a newer storefront.
+    const have = bundleVersion(bundled, tool.spec.consolePlugin);
+    return reason ? { reason, storefrontFix: !have || compareSemver(version.version || '', have) > 0 } : undefined;
+  }
+  return withoutOwnManifest(tool, version);
+}
+
+/**
+ * A row with no manifest of its own when the storefront has no bundled file for the tool
+ * either. If the tool's other rows bring manifests (a module that releases its own
+ * bundles, say), generated plugin-only manifests would run this version's plugin against
+ * the rest of the tool at another version, so it is refused. A tool-level deployYAML or
+ * deployURL is every row's own manifest. External tools, whose authors may list
+ * plugin-only versions next to fuller ones, and the storefront itself (whose rows the
+ * policy can strip: manifestsWithheld explains that on the review screen) are left alone.
+ * A newer storefront can only help a tool in its bundled catalog, not a public-only one.
+ */
+function withoutOwnManifest(tool: CommunityTool, version: ToolVersion): InstallBlock | undefined {
+  if (tool.spec.source === 'external' || tool.metadata.name === PLUGIN_ID) return undefined;
+  if (tool.spec.deployYAML?.trim() || tool.spec.deployURL) return undefined;
+  // This row has none, so any row with a manifest is another version's (or another minor's).
+  if (!(tool.spec.versions || []).some((v) => v.deployYAML?.trim() || v.deployURL)) return undefined;
+  const storefrontFix = bundledCommunityTools().some((t) => t.metadata.name === tool.metadata.name);
+  const name = `${tool.spec.displayName}${version.version ? ` ${version.version}` : ''}`;
+  return {
+    reason: `${name} has no install manifest in this catalog, while the tool's other versions bring their own, so the storefront won't install it from generated plugin-only manifests. ${storefrontFix ? 'Install another version, or update the storefront first.' : 'Install another version.'}`,
+    storefrontFix,
+  };
 }
 
 /**
@@ -684,24 +734,74 @@ export function installableDefault(tool: CommunityTool, picked: ToolVersion | un
   return null;
 }
 
+/**
+ * Why a row's deploySHA256 can't pin what would be installed, or '': inline deployYAML on
+ * the row or the tool (which the sha doesn't cover), no deployURL of its own, or a value
+ * that isn't a sha256.
+ */
+function pinProblem(tool: CommunityTool, version?: ToolVersion): string {
+  const sha256 = version?.deploySHA256?.trim();
+  if (!sha256) return '';
+  const what = `${tool.spec.displayName}${version?.version ? ` ${version.version}` : ''} pins its manifest by deploySHA256`;
+  if (version?.deployYAML?.trim()) return `${what} but its catalog row also carries deployYAML, which the sha256 doesn't cover.`;
+  if (tool.spec.deployYAML?.trim()) return `${what} but the tool also carries deployYAML, which the sha256 doesn't cover.`;
+  if (!version?.deployURL) return `${what} but its catalog row has no deployURL of its own.`;
+  if (!SHA256_HEX.test(sha256)) return `${what} but "${sha256}" is not a sha256 (64 hex characters).`;
+  return '';
+}
+
+/**
+ * The manifest a row pins with deploySHA256: its own deployURL and the sha (lowercase).
+ * undefined for a row without a sha. Throws for a row whose sha can't pin what would be
+ * installed (installBlocker refuses those too, so pickers disable them).
+ */
+export function pinnedManifest(tool: CommunityTool, version?: ToolVersion): { url: string; sha256: string } | undefined {
+  const problem = pinProblem(tool, version);
+  if (problem) throw new Error(`${problem} Nothing was installed.`);
+  const sha256 = version?.deploySHA256?.trim().toLowerCase();
+  return sha256 && version?.deployURL ? { url: version.deployURL, sha256 } : undefined;
+}
+
+/** What an install applies, and where it was fetched from (`url`), with the sha it was verified against. */
+export type ResolvedManifest = { yaml: string; url?: string; sha256?: string };
+
+/**
+ * The manifests an install applies (AGENTS.md "How Add and Update apply manifests").
+ * From 1.8.0, a row with deploySHA256 installs exactly the file at its deployURL: the
+ * fetched text is hashed before anything parses it, a mismatch throws (before any review;
+ * no policy setting changes that), and the text is returned unchanged, without the plugin
+ * image swap, so the images the bundle pins, the plugin's included, are what runs. Other
+ * rows get the selected version's plugin image set on the plugin Deployment
+ * (applyVersionImage), as before. prepareInstall takes `url` and `sha256` from here, so the
+ * review and the policy see the source that was really used.
+ */
 export async function resolveDeployYaml(
   tool: CommunityTool,
   version?: ToolVersion,
   clusterMinor?: string,
-): Promise<string> {
+): Promise<ResolvedManifest> {
   const image = imageForRow(version, clusterMinor, tool.spec.image);
   const deployYAML = version?.deployYAML || tool.spec.deployYAML;
   const deployURL = version?.deployURL || tool.spec.deployURL;
   const blocker = installBlocker(tool, version);
   if (blocker) throw new Error(blocker);
+  const pinned = pinnedManifest(tool, version);
+  if (pinned) {
+    const fetched = await fetchDeployYaml(pinned.url);
+    if (!fetched.ok || !fetched.yaml) throw new Error(fetched.reason || `Could not fetch deploy YAML from ${pinned.url}`);
+    await verifyBundleSha256(fetched.yaml, pinned.sha256, pinned.url);
+    return { yaml: fetched.yaml, url: pinned.url, sha256: pinned.sha256 };
+  }
   // A row's own manifest is version-specific, so it wins over the bundle,
   // which only matches the release this storefront was built with.
   let yaml = '';
+  let url: string | undefined;
   if (deployYAML?.trim()) yaml = deployYAML;
   else if (deployURL) {
     const fetched = await fetchDeployYaml(deployURL);
     if (fetched.ok && fetched.yaml) yaml = fetched.yaml;
     else throw new Error(fetched.reason || `Could not fetch deploy YAML from ${deployURL}`);
+    url = deployURL;
   } else {
     const bundled = BUNDLED_DEPLOY[tool.metadata.name] || BUNDLED_DEPLOY[tool.spec.consolePlugin];
     if (bundled) yaml = bundled;
@@ -717,7 +817,7 @@ export async function resolveDeployYaml(
   if (!yaml) {
     throw new Error('This extension has no deployYAML, deployURL, or image for the selected OpenShift version.');
   }
-  return applyVersionImage(yaml, tool.spec.consolePlugin, image);
+  return { yaml: applyVersionImage(yaml, tool.spec.consolePlugin, image), url };
 }
 
 /** Bundled or spec.deployYAML without fetching deployURL. Used to detect PVCs before Add. */
@@ -730,14 +830,17 @@ export function peekDeployYaml(tool: CommunityTool, version?: ToolVersion): stri
 }
 
 /** Public catalog entry without remote install manifests (policy publicCatalog: metadata-only). */
-function withoutRemoteManifests(ext: PublicCatalogExtension): PublicCatalogExtension {
+export function withoutRemoteManifests(ext: PublicCatalogExtension): PublicCatalogExtension {
   return {
     ...ext,
     versions: (ext.versions || []).map((v) => {
-      const row = { ...(v as ToolVersion & { deployUrl?: string }) };
+      const row = { ...(v as ToolVersion & { deployUrl?: string; deploySha256?: string }) };
       delete row.deployURL;
       delete row.deployYAML;
       delete row.deployUrl;
+      // The sha pins the URL that just went: never leave one without the other.
+      delete row.deploySHA256;
+      delete row.deploySha256;
       return row;
     }),
   };
@@ -750,6 +853,13 @@ export type PreparedInstall = {
   action: 'add' | 'update';
   /** Exactly what will be applied after review. */
   yaml: string;
+  /**
+   * Where `yaml` was fetched from, when it was (resolveDeployYaml's source): the row's or
+   * tool's deployURL, and the row's deploySHA256 when it pins the file (then verified).
+   * `bundled`: the row is exactly the storefront's bundled catalog row (not synced,
+   * public-only, edited or external), so its sha is the one this storefront shipped.
+   */
+  manifest?: { url: string; sha256?: string; bundled: boolean };
   profile: SecurityProfile;
   declared?: SecuritySpec;
   decision: Decision;
@@ -928,7 +1038,8 @@ function liveRbacYaml(objects: LiveObject[]): string {
  */
 /**
  * Whether what would be installed for this tool and version is exactly what this
- * storefront's bundled catalog says (same image and manifest fields). The cache
+ * storefront's bundled catalog says (same image and manifest fields, deploySHA256
+ * included: a bundled row with a sha is verified at install, so it counts). The cache
  * ConfigMap the catalog is read from can be written by non-admins with the optional
  * storefront-user role, so anything else is treated as unverified.
  */
@@ -949,7 +1060,8 @@ export function matchesBundledRow(tool: CommunityTool, version?: ToolVersion, cl
   return (
     imageForRow(row, minor, bundled.spec.image) === imageForRow(version, minor, tool.spec.image) &&
     same(row.deployYAML, version.deployYAML) &&
-    same(row.deployURL, version.deployURL)
+    same(row.deployURL, version.deployURL) &&
+    same(row.deploySHA256?.toLowerCase(), version.deploySHA256?.toLowerCase())
   );
 }
 
@@ -1012,10 +1124,13 @@ export async function prepareInstall(
   clusterMinor: string,
   action: 'add' | 'update',
 ): Promise<PreparedInstall> {
-  const [{ policy, source: policySource, warnings: policyWarnings }, yaml] = await Promise.all([
+  const [{ policy, source: policySource, warnings: policyWarnings }, resolved] = await Promise.all([
     loadPolicy(),
     resolveDeployYaml(tool, version, clusterMinor),
   ]);
+  // The source resolveDeployYaml really used: the policy (deploy host, pinning) and the
+  // review judge that, never a re-derivation that could disagree with it.
+  const { yaml, url: deployURL, sha256: deploySHA256 } = resolved;
   const docs = splitYamlDocs(yaml);
   const [objects, installedMap, labelled] = await Promise.all([
     readLiveObjects(docs),
@@ -1041,8 +1156,6 @@ export async function prepareInstall(
     foreignNamespaces: ownership.foreignNamespaces,
   });
   const declared = version?.security || tool.spec.security;
-  const ownManifest = Boolean(version?.deployYAML?.trim() || (!version?.deployYAML && tool.spec.deployYAML?.trim()));
-  const deployURL = ownManifest ? undefined : version?.deployURL || tool.spec.deployURL;
   const bundledIds = new Set(bundledCommunityTools().map((t) => t.metadata.name));
   const publicOnly = tool.spec.source === 'community' && !bundledIds.has(tool.metadata.name);
   const unverifiedRow = tool.spec.source === 'community' && !publicOnly && !matchesBundledRow(tool, version, clusterMinor);
@@ -1090,6 +1203,7 @@ export async function prepareInstall(
     profile,
     declared,
     deployURL,
+    deploySHA256,
     unverifiedRow,
     rbacAdded: rbacChanges.map((r) => ({ role: r.role, added: r.added })),
     rbacCompareError,
@@ -1101,6 +1215,9 @@ export async function prepareInstall(
     version,
     action,
     yaml,
+    manifest: deployURL
+      ? { url: deployURL, sha256: deploySHA256, bundled: tool.spec.source === 'community' && !publicOnly && !unverifiedRow }
+      : undefined,
     profile,
     declared,
     decision,
@@ -1168,8 +1285,11 @@ export async function addExtension(
       }
     }
   }
-  const image = imageForRow(version, clusterMinor, tool.spec.image);
-  const yaml = opts.reviewedYaml || (await resolveDeployYaml(tool, version, clusterMinor));
+  const yaml = opts.reviewedYaml || (await resolveDeployYaml(tool, version, clusterMinor)).yaml;
+  // A row pinned by deploySHA256 installs its bundle without the image swap: record the plugin image the
+  // bundle pins (tag@sha256), which is what runs. Other rows run the version's combined tag.
+  const image =
+    (version?.deploySHA256 && bundlePluginImage(yaml, tool.spec.consolePlugin)) || imageForRow(version, clusterMinor, tool.spec.image);
   const storageClassName =
     opts.storageClassName !== undefined ? opts.storageClassName : tool.spec.storageClassName;
   const log = await applyYaml(yaml, { storageClassName, extensionId: tool.metadata.name });

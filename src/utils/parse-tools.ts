@@ -245,20 +245,21 @@ export function mergePublicIntoTool(
   if (publicSecurity) spec.security = publicSecurity;
   if (ext.versions?.length) {
     // Public rows replace the bundled rows of the same version and OpenShift minor; keep
-    // a bundled deployURL, minStorefront and security when the public row for the same
+    // a bundled manifest, minStorefront and security when the public row for the same
     // version has none.
     const bundled = tool.spec.versions || [];
     const publicRows = asVersions(ext.versions).map((v) => {
       const same = bundled.filter((b) => b.version === v.version);
-      const pick = <K extends 'deployURL' | 'minStorefront' | 'security'>(k: K): ToolVersion[K] =>
-        v[k] || same.find((b) => b[k])?.[k];
+      const pick = <K extends 'minStorefront' | 'security'>(k: K): ToolVersion[K] => v[k] || same.find((b) => b[k])?.[k];
       const merged: ToolVersion = { ...v };
-      // The storefront's own bundled rows install upgrade.yaml at their release tag; a
-      // public row (older seeds point at main) doesn't replace that.
-      const deployURL = (tool.metadata.name === PLUGIN_ID && same.find((b) => b.deployURL)?.deployURL) || pick('deployURL');
+      const bundledManifest = same.find((b) => b.deployURL && b.deploySHA256) || same.find((b) => b.deployURL);
+      const { deployURL, deploySHA256 } = manifestPair(v, bundledManifest, tool.metadata.name === PLUGIN_ID);
+      delete merged.deployURL;
+      delete merged.deploySHA256;
       const minStorefront = pick('minStorefront');
       const security = pick('security');
       if (deployURL) merged.deployURL = deployURL;
+      if (deploySHA256) merged.deploySHA256 = deploySHA256;
       if (minStorefront) merged.minStorefront = minStorefront;
       if (security) merged.security = security;
       return merged;
@@ -281,6 +282,24 @@ export function mergePublicIntoTool(
   }
   spec.source = 'community';
   return { ...tool, spec };
+}
+
+/**
+ * A public row's manifest: deployURL and deploySHA256 as one pair, since the sha pins the
+ * file at that URL; never a URL from one source with the sha from the other. A bundled row
+ * pinned by a sha is authoritative: published module rows never change, so a public pair
+ * that differs (another URL, or the same URL with another sha or none) is never legitimate,
+ * and taking it could only unpin or break the version. Otherwise the public row's pair when
+ * it has a URL, else the bundled row's (for the same version). The storefront's own bundled
+ * rows install upgrade.yaml at their release tag; a public row (older seeds point at main)
+ * doesn't replace that.
+ */
+function manifestPair(v: ToolVersion, bundled: ToolVersion | undefined, self: boolean): Pick<ToolVersion, 'deployURL' | 'deploySHA256'> {
+  const pair = (r: ToolVersion) => ({ deployURL: r.deployURL, deploySHA256: r.deploySHA256 });
+  if (bundled && (bundled.deploySHA256 || self || !v.deployURL)) return pair(bundled);
+  // A public row without a URL and no bundled one: as published (a stray sha then makes the
+  // install refuse the row, as for a public-only tool).
+  return pair(v);
 }
 
 /** Whether a row's deployURL is a raw GitHub file at the row's own gitRef. */

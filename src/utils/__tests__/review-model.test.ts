@@ -89,3 +89,19 @@ describe('whyFor (review finding: wildcard reasons)', () => {
     expect(whyFor(rule(['*'], ['kubevirt.io']), declared)).toBeUndefined();
   });
 });
+
+describe('buildReview: the manifest line (P1-E)', () => {
+  const profile = deriveProfile(deploy('oct-hello-world'));
+  const decision = evaluate(DEFAULT_POLICY, { toolId: 'oct-x', source: 'community', action: 'add', profile });
+  const url = 'https://raw.githubusercontent.com/openshift-community-tools/oct-x/' + 'c'.repeat(40) + '/deploy/bundle.yaml';
+  const sha256 = '3fa4d343a49625a6cc2eb202a24ad581e2746784b56a9a55dbe4201edf4d2a96';
+
+  it("shows a matched sha256 by its first 12 hex characters, verified only for the storefront's bundled row", () => {
+    expect(buildReview({ profile, decision, manifest: { url, sha256, bundled: true } }).manifest).toEqual({ url, sha256: '3fa4d343a496', verified: true });
+    expect(buildReview({ profile, decision, manifest: { url, sha256, bundled: false } }).manifest).toEqual({ url, sha256: '3fa4d343a496', verified: false });
+  });
+  it('shows the URL alone when the row does not pin it, and nothing for an inline or bundled manifest', () => {
+    expect(buildReview({ profile, decision, manifest: { url, bundled: true } }).manifest).toEqual({ url, sha256: undefined, verified: false });
+    expect(buildReview({ profile, decision }).manifest).toBeUndefined();
+  });
+});

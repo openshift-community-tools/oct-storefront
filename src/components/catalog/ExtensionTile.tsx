@@ -98,7 +98,9 @@ export const ExtensionTile: FC<{
       ) : null}
       {item.updateBlocked ? (
         <p className="ct-tile__meta" title={item.updateBlocked.reason}>
-          {t('{{version}} available; update the storefront first', { version: item.updateBlocked.version })}
+          {item.updateBlocked.storefrontFix
+            ? t('{{version}} available; update the storefront first', { version: item.updateBlocked.version })
+            : t('{{version}} available; this storefront can\'t install it', { version: item.updateBlocked.version })}
         </p>
       ) : null}
       <div className="ct-tile__stats">
