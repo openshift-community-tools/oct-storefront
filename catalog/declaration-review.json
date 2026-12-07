@@ -8,6 +8,7 @@
     "oct-network-bond": "sha256:dffd93bf771a0fd9babd085ccfb9b6e9e667ba8e6854ce42b102881bd5bb7127",
     "oct-network-bridge": "sha256:7eae9315c820c24d9763f29612cdd1a851359cf88f1a129a3cab1e11ccd46ad5",
     "oct-network-dhcp": "sha256:de817f43bea63a09d6bd2c406e6eedddbbf5001c1249219e5eb0d5caa7ced957",
+    "oct-network-dhcp deploy/bundle.yaml@v1.3.0": "sha256:f680d4546fca42a4420ed2f29e4ac2a9952f06fcc46b58b16a57881f60397f57",
     "oct-network-vlan": "sha256:4008b930f7a0cb41bba0b7d2ff1e91135be1ab64bc1f85ce0ff084984c1b48fe",
     "oct-odf-macvlans": "sha256:8f7e0cbcb1242be02e3f0fbc34c61a5359bb83ac31edc738b1be27e8a87f0482",
     "oct-shift-on-shift-virt": "sha256:ae88e48630ae903b75241f80de143a73a2dcd107d3cb8d5e7b9d3ebd6be377b9",

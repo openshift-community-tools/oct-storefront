@@ -19,6 +19,11 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { canonicalBundle } from '../../src/utils/bundle-fingerprint';
 import { STOREFRONT_VERSION } from '../../src/utils/catalog-types';
 
+// These tests run synchronous subprocesses, which block this worker's event loop. Yield one turn
+// after each test so Vitest's progress messages are answered; otherwise a long file can exceed
+// its 60 s RPC timeout on a slow CI runner ("Timeout calling onTaskUpdate").
+afterEach(() => new Promise<void>((resolve) => setImmediate(resolve)));
+
 const ROOT = join(__dirname, '..', '..');
 const TAG = `v${STOREFRONT_VERSION}`;
 const RAW = 'https://raw.githubusercontent.com/openshift-community-tools/oct-storefront';

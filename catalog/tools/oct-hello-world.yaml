@@ -28,6 +28,22 @@ spec:
     network: { ingress: console-only, networkPolicy: true }
     secrets: { access: none }
   versions:
+    - version: "1.0.1"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-hello-world:1.0.1-ocp4.21
+      gitRef: v1.0.1
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-hello-world/2d697936fe7434085fb164b9f299c6e4d77ba57b/deploy/bundle.yaml
+      deploySHA256: "1680dfcce3a5720198db66d34d3e8cc5e9dc3f16279bc9d6972e8f58463f8a50"
+      minStorefront: "1.7.0"
+    - version: "1.0.1"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-hello-world:1.0.1-ocp4.22
+      gitRef: v1.0.1
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-hello-world/2d697936fe7434085fb164b9f299c6e4d77ba57b/deploy/bundle.yaml
+      deploySHA256: "1680dfcce3a5720198db66d34d3e8cc5e9dc3f16279bc9d6972e8f58463f8a50"
+      minStorefront: "1.7.0"
     - version: "1.0.0"
       channel: stable
       openshift: ["4.21"]

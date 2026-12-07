@@ -35,6 +35,22 @@ spec:
         - { kind: ConsoleNotification, name: oct-banner, cleanup: Removed when you clear the banner., why: The banner itself (cluster-scoped; created with your permissions). }
     secrets: { access: none }
   versions:
+    - version: "1.2.1"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-banner:1.2.1-ocp4.21
+      gitRef: v1.2.1
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-banner/ca1f93670295880c5a8a127aa08bc1c8ff8342bb/deploy/bundle.yaml
+      deploySHA256: "cc8f9cb60a772ed964e6c687babcbb3e46abfd91e46e6aff3d74e086a8586f09"
+      minStorefront: "1.7.0"
+    - version: "1.2.1"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-banner:1.2.1-ocp4.22
+      gitRef: v1.2.1
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-banner/ca1f93670295880c5a8a127aa08bc1c8ff8342bb/deploy/bundle.yaml
+      deploySHA256: "cc8f9cb60a772ed964e6c687babcbb3e46abfd91e46e6aff3d74e086a8586f09"
+      minStorefront: "1.7.0"
     - version: "1.2.0"
       channel: stable
       openshift: ["4.21"]

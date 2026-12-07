@@ -209,12 +209,15 @@ describe('pickerBlockers (the version picker disables what would fail)', () => {
     const ownManifest = { ...newer, version: '0.0.1', deployURL: 'https://example.com/sos-0.0.1.yaml' };
     const tool = { ...sos, spec: { ...sos.spec, versions: [...sos.spec.versions!, newer, ownManifest] } };
     const semvers = compatibleSemvers(tool.spec, '4.22');
-    const [newest, bundleVersion, ...older] = semvers.filter((v) => v !== '0.0.1');
+    // Versions whose rows bring their own manifest (module-owned releases, and the fixture's 0.0.1)
+    // install exactly that manifest; the rest share the bundled file, which only its own version fits.
+    const own = [...sos.spec.versions!.filter((v) => v.deployURL || v.deployYAML).map((v) => String(v.version)), ownManifest.version];
+    const [newest, bundleVersion, ...older] = semvers.filter((v) => !own.includes(v));
     const { blocked, notes } = pickerBlockers(tool, semvers, '4.22');
     expect(newest).toBe('9.9.9');
     expect(Object.keys(blocked).sort()).toEqual([newest, ...older].sort());
     expect(blocked[bundleVersion]).toBeUndefined();
-    expect(blocked['0.0.1']).toBeUndefined();
+    own.forEach((v) => expect(blocked[v]).toBeUndefined());
     expect(notes).toEqual([
       blocked[newest],
       `${blocked[older[0]]} The same applies to ${older.slice(1).join(', ')}.`,
@@ -227,7 +230,11 @@ describe('pickerBlockers (the version picker disables what would fail)', () => {
     const sos = bundled('oct-shift-on-shift-virt');
     const labels = sos.spec.versions!.map(versionLabel);
     const { blocked } = pickerBlockers(sos, labels, '', true);
-    expect(labels.filter((l) => !blocked[l]).every((l) => l.startsWith(`${compatibleSemvers(sos.spec, '')[0]} `))).toBe(true);
+    const own = sos.spec.versions!.filter((v) => v.deployURL || v.deployYAML).map((v) => String(v.version));
+    const bundleVersion = compatibleSemvers(sos.spec, '').find((v) => !own.includes(v));
+    const open = labels.filter((l) => !blocked[l]);
+    expect(open.every((l) => l.startsWith(`${bundleVersion} `) || own.includes(l.split(' ')[0]))).toBe(true);
+    expect(open.some((l) => l.startsWith(`${bundleVersion} `))).toBe(true);
     expect(Object.keys(blocked).length).toBeGreaterThan(0);
   });
 
