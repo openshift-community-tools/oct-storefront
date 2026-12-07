@@ -33,6 +33,22 @@ spec:
         - { kind: Subscription, name: kubernetes-nmstate-operator, why: Installs the NMState operator when it is missing. }
     secrets: { access: none }
   versions:
+    - version: "1.2.1"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-network-vlan:1.2.1-ocp4.21
+      gitRef: v1.2.1
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-network-vlan/3f9e2ec9d0886bdf2990790cde7c7385cb3cebbe/deploy/bundle.yaml
+      deploySHA256: "dbb2d41fbd9795e8b6364e40d78d4683239a6b5187e308790424f22853f68496"
+      minStorefront: "1.7.0"
+    - version: "1.2.1"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-network-vlan:1.2.1-ocp4.22
+      gitRef: v1.2.1
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-network-vlan/3f9e2ec9d0886bdf2990790cde7c7385cb3cebbe/deploy/bundle.yaml
+      deploySHA256: "dbb2d41fbd9795e8b6364e40d78d4683239a6b5187e308790424f22853f68496"
+      minStorefront: "1.7.0"
     - version: "1.0.0"
       channel: stable
       openshift: ["4.21"]

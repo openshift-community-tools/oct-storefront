@@ -36,6 +36,22 @@ spec:
         - { kind: Role, name: validation grant in openshift-storage, why: Lets Rook's network validation Job run; created with your permissions. }
     secrets: { access: none }
   versions:
+    - version: "0.2.1"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-odf-macvlans:0.2.1-ocp4.21
+      gitRef: v0.2.1
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-odf-macvlans/45b3a4ecc18d82315a5c73c943d142f53e8b810e/deploy/bundle.yaml
+      deploySHA256: "5bb2d70861349145dd5b6a9ef67e2d5e0d75708b623337ada3c68cd8e28cc5b6"
+      minStorefront: "1.7.0"
+    - version: "0.2.1"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-odf-macvlans:0.2.1-ocp4.22
+      gitRef: v0.2.1
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-odf-macvlans/45b3a4ecc18d82315a5c73c943d142f53e8b810e/deploy/bundle.yaml
+      deploySHA256: "5bb2d70861349145dd5b6a9ef67e2d5e0d75708b623337ada3c68cd8e28cc5b6"
+      minStorefront: "1.7.0"
     - version: "0.1.0"
       channel: stable
       openshift: ["4.21"]

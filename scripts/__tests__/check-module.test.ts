@@ -14,6 +14,11 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { checkModule, formatText, Options } from '../check-module';
 import { deriveProfile, findingKeys } from '../../src/utils/security-profile';
 
+// These tests run synchronous subprocesses, which block this worker's event loop. Yield one turn
+// after each test so Vitest's progress messages are answered; otherwise a long file can exceed
+// its 60 s RPC timeout on a slow CI runner ("Timeout calling onTaskUpdate").
+afterEach(() => new Promise<void>((resolve) => setImmediate(resolve)));
+
 const ROOT = join(__dirname, '..', '..');
 const Q = 'quay.io/openshift-community-tools';
 const sha = (t: string | Buffer) => createHash('sha256').update(t).digest('hex');

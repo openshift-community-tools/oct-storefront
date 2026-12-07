@@ -38,6 +38,22 @@ spec:
         - { kind: ConsoleNotification, name: oct-banner, cleanup: Removed when you clear the banner., why: The banner itself (cluster-scoped; created with your permissions). }
     secrets: { access: none }
   versions:
+    - version: "1.2.1"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-banner:1.2.1-ocp4.21
+      gitRef: v1.2.1
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-banner/ca1f93670295880c5a8a127aa08bc1c8ff8342bb/deploy/bundle.yaml
+      deploySHA256: "cc8f9cb60a772ed964e6c687babcbb3e46abfd91e46e6aff3d74e086a8586f09"
+      minStorefront: "1.7.0"
+    - version: "1.2.1"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-banner:1.2.1-ocp4.22
+      gitRef: v1.2.1
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-banner/ca1f93670295880c5a8a127aa08bc1c8ff8342bb/deploy/bundle.yaml
+      deploySHA256: "cc8f9cb60a772ed964e6c687babcbb3e46abfd91e46e6aff3d74e086a8586f09"
+      minStorefront: "1.7.0"
     - version: "1.2.0"
       channel: stable
       openshift: ["4.21"]
@@ -142,6 +158,22 @@ spec:
         - { kind: RoleBinding, name: discovery-service-image-export, cleanup: "oc delete rolebinding discovery-service-image-export -n openshift-virtualization-os-images", why: "In each image namespace (IMAGE_NAMESPACES, default openshift-virtualization-os-images), on the first image prepare there, with the preparing user's own token: binds ClusterRole discovery-service-image-export to the discovery-service ServiceAccount. Not in the bundle because that namespace exists only with OpenShift Virtualization. Only someone who may grant those rules there (for example a cluster admin) can create it." }
     secrets: { access: namespaced, why: "VM export tokens (get only), in the image namespaces only. BMC credentials are created by the signed-in user, not by this tool." }
   versions:
+    - version: "0.3.1"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-baremetal:0.3.1-ocp4.21
+      gitRef: v0.3.1
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-baremetal/9793bf452b7d14c5e0908314c3e1b44378c2d045/deploy/bundle.yaml
+      deploySHA256: "a2e1ff4b51fb63b70bb9e65d28d95213572fdeb3689388a702e172027148aa9b"
+      minStorefront: "1.7.0"
+    - version: "0.3.1"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-baremetal:0.3.1-ocp4.22
+      gitRef: v0.3.1
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-baremetal/9793bf452b7d14c5e0908314c3e1b44378c2d045/deploy/bundle.yaml
+      deploySHA256: "a2e1ff4b51fb63b70bb9e65d28d95213572fdeb3689388a702e172027148aa9b"
+      minStorefront: "1.7.0"
     - version: "0.1.1"
       channel: stable
       openshift: ["4.21"]
@@ -233,6 +265,22 @@ spec:
     network: { ingress: console-only, networkPolicy: true }
     secrets: { access: none }
   versions:
+    - version: "1.0.1"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-hello-world:1.0.1-ocp4.21
+      gitRef: v1.0.1
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-hello-world/2d697936fe7434085fb164b9f299c6e4d77ba57b/deploy/bundle.yaml
+      deploySHA256: "1680dfcce3a5720198db66d34d3e8cc5e9dc3f16279bc9d6972e8f58463f8a50"
+      minStorefront: "1.7.0"
+    - version: "1.0.1"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-hello-world:1.0.1-ocp4.22
+      gitRef: v1.0.1
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-hello-world/2d697936fe7434085fb164b9f299c6e4d77ba57b/deploy/bundle.yaml
+      deploySHA256: "1680dfcce3a5720198db66d34d3e8cc5e9dc3f16279bc9d6972e8f58463f8a50"
+      minStorefront: "1.7.0"
     - version: "1.0.0"
       channel: stable
       openshift: ["4.21"]
@@ -338,6 +386,22 @@ spec:
         - { kind: Subscription, name: kubernetes-nmstate-operator, why: Installs the NMState operator when it is missing. }
     secrets: { access: none }
   versions:
+    - version: "0.4.1"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-network-bond:0.4.1-ocp4.21
+      gitRef: v0.4.1
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-network-bond/d1a67892ee6b6e7cf4c462efcd0a9174ec389f3b/deploy/bundle.yaml
+      deploySHA256: "caac172a3e513c9a6dbf6fe5f27babd5dec459cce0bb2b8627c9b14481a8445a"
+      minStorefront: "1.7.0"
+    - version: "0.4.1"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-network-bond:0.4.1-ocp4.22
+      gitRef: v0.4.1
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-network-bond/d1a67892ee6b6e7cf4c462efcd0a9174ec389f3b/deploy/bundle.yaml
+      deploySHA256: "caac172a3e513c9a6dbf6fe5f27babd5dec459cce0bb2b8627c9b14481a8445a"
+      minStorefront: "1.7.0"
     - version: "0.1.1"
       channel: stable
       openshift: ["4.21"]
@@ -444,6 +508,22 @@ spec:
         - { kind: Subscription, name: kubernetes-nmstate-operator, why: Installs the NMState operator when it is missing. }
     secrets: { access: none }
   versions:
+    - version: "1.3.1"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-network-bridge:1.3.1-ocp4.21
+      gitRef: v1.3.1
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-network-bridge/3a3b73cfa890c5d46cab9306d8b0e4a21111bb23/deploy/bundle.yaml
+      deploySHA256: "fde7630de308802508fabe22027ad2fe3541d508dcdb53a60baef3a58d42b4fa"
+      minStorefront: "1.7.0"
+    - version: "1.3.1"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-network-bridge:1.3.1-ocp4.22
+      gitRef: v1.3.1
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-network-bridge/3a3b73cfa890c5d46cab9306d8b0e4a21111bb23/deploy/bundle.yaml
+      deploySHA256: "fde7630de308802508fabe22027ad2fe3541d508dcdb53a60baef3a58d42b4fa"
+      minStorefront: "1.7.0"
     - version: "1.0.0"
       channel: stable
       openshift: ["4.21"]
@@ -552,7 +632,7 @@ spec:
     schema: 1
     level: plugin
     summary: Browser-only plugin that deploys DHCP servers with your own permissions. Each server needs raw network access, so the plugin creates a dedicated SCC and grants it to the server's ServiceAccount.
-    network: { ingress: console-only }
+    network: { ingress: console-only, networkPolicy: true }
     privileged:
       scc: []
       hostAccess: []
@@ -562,6 +642,22 @@ spec:
         - { kind: RoleBinding, name: per DHCP server, cleanup: Deleted with the server., why: "Lets that server's ServiceAccount use the SCC, in the server's namespace only." }
     secrets: { access: none }
   versions:
+    - version: "1.3.0"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-network-dhcp:1.3.0-ocp4.21
+      gitRef: v1.3.0
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-network-dhcp/604382023faafbfeedc37e6f66b5d7714a595405/deploy/bundle.yaml
+      deploySHA256: "64a916a718956783786563052b894a02e783796f64acc4d47179e0a4f47998a7"
+      minStorefront: "1.7.0"
+    - version: "1.3.0"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-network-dhcp:1.3.0-ocp4.22
+      gitRef: v1.3.0
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-network-dhcp/604382023faafbfeedc37e6f66b5d7714a595405/deploy/bundle.yaml
+      deploySHA256: "64a916a718956783786563052b894a02e783796f64acc4d47179e0a4f47998a7"
+      minStorefront: "1.7.0"
     - version: "1.0.0"
       channel: stable
       openshift: ["4.21"]
@@ -688,6 +784,22 @@ spec:
         - { kind: Subscription, name: kubernetes-nmstate-operator, why: Installs the NMState operator when it is missing. }
     secrets: { access: none }
   versions:
+    - version: "1.2.1"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-network-vlan:1.2.1-ocp4.21
+      gitRef: v1.2.1
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-network-vlan/3f9e2ec9d0886bdf2990790cde7c7385cb3cebbe/deploy/bundle.yaml
+      deploySHA256: "dbb2d41fbd9795e8b6364e40d78d4683239a6b5187e308790424f22853f68496"
+      minStorefront: "1.7.0"
+    - version: "1.2.1"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-network-vlan:1.2.1-ocp4.22
+      gitRef: v1.2.1
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-network-vlan/3f9e2ec9d0886bdf2990790cde7c7385cb3cebbe/deploy/bundle.yaml
+      deploySHA256: "dbb2d41fbd9795e8b6364e40d78d4683239a6b5187e308790424f22853f68496"
+      minStorefront: "1.7.0"
     - version: "1.0.0"
       channel: stable
       openshift: ["4.21"]
@@ -797,6 +909,22 @@ spec:
         - { kind: Role, name: validation grant in openshift-storage, why: Lets Rook's network validation Job run; created with your permissions. }
     secrets: { access: none }
   versions:
+    - version: "0.2.1"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-odf-macvlans:0.2.1-ocp4.21
+      gitRef: v0.2.1
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-odf-macvlans/45b3a4ecc18d82315a5c73c943d142f53e8b810e/deploy/bundle.yaml
+      deploySHA256: "5bb2d70861349145dd5b6a9ef67e2d5e0d75708b623337ada3c68cd8e28cc5b6"
+      minStorefront: "1.7.0"
+    - version: "0.2.1"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-odf-macvlans:0.2.1-ocp4.22
+      gitRef: v0.2.1
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-odf-macvlans/45b3a4ecc18d82315a5c73c943d142f53e8b810e/deploy/bundle.yaml
+      deploySHA256: "5bb2d70861349145dd5b6a9ef67e2d5e0d75708b623337ada3c68cd8e28cc5b6"
+      minStorefront: "1.7.0"
     - version: "0.1.0"
       channel: stable
       openshift: ["4.21"]
@@ -897,6 +1025,22 @@ spec:
         - { kind: Route, name: per nested cluster (optional), why: "Publishes the nested API and console on the host's apps domain when externalAccess.hostRoutes is on. With externalAccess.publishAppRoutes it also publishes every route of the nested cluster outside openshift-* and kube-* namespaces under the host's *.apps (a route opts out with the annotation sos.octools.io/publish-host-route=false)." }
     secrets: { access: cluster, why: Nested clusters' pull secrets and kubeconfigs in their namespaces (granted cluster-wide today). }
   versions:
+    - version: "0.8.1"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-shift-on-shift-virt:0.8.1-ocp4.21
+      gitRef: v0.8.1
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-shift-on-shift-virt/0ad6704dc67b37d94259963bfad3dde85c281c55/deploy/bundle.yaml
+      deploySHA256: "0d66fb58d4522baa1a7e91a3e22604d71301a74dc0f0499a2e751c86d0d8070f"
+      minStorefront: "1.7.0"
+    - version: "0.8.1"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-shift-on-shift-virt:0.8.1-ocp4.22
+      gitRef: v0.8.1
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-shift-on-shift-virt/0ad6704dc67b37d94259963bfad3dde85c281c55/deploy/bundle.yaml
+      deploySHA256: "0d66fb58d4522baa1a7e91a3e22604d71301a74dc0f0499a2e751c86d0d8070f"
+      minStorefront: "1.7.0"
     - version: "0.1.0"
       channel: stable
       openshift: ["4.21"]
@@ -1762,6 +1906,22 @@ spec:
         - { kind: DataSource, name: "the build's disk name", cleanup: "Kept when the tool is removed. To delete it: oc -n openshift-virtualization-os-images delete datasource/<disk>", why: "In openshift-virtualization-os-images: what Windows Templates point at to find the golden disk." }
         - { kind: Template, name: "an existing Windows Template it updates, or a custom one the user names (optional)", cleanup: "Kept when the tool is removed. A custom one: oc -n openshift delete template/<name>", why: "In openshift (TEMPLATE_NAMESPACE): points the Template at the golden disk's DataSource." }
   versions:
+    - version: "1.2.1"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-windows-builder:1.2.1-ocp4.21
+      gitRef: v1.2.1
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-windows-builder/5923b567e573ad79941b955f603f55c43340d3dc/deploy/bundle.yaml
+      deploySHA256: "ea3c321bf7ce22cd31829a1a4941519160143cbd7f71fb85673f054782da9902"
+      minStorefront: "1.7.0"
+    - version: "1.2.1"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-windows-builder:1.2.1-ocp4.22
+      gitRef: v1.2.1
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-windows-builder/5923b567e573ad79941b955f603f55c43340d3dc/deploy/bundle.yaml
+      deploySHA256: "ea3c321bf7ce22cd31829a1a4941519160143cbd7f71fb85673f054782da9902"
+      minStorefront: "1.7.0"
     - version: "1.0.0"
       channel: stable
       openshift: ["4.21"]

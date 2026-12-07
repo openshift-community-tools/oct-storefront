@@ -53,6 +53,22 @@ spec:
         - { kind: DataSource, name: "the build's disk name", cleanup: "Kept when the tool is removed. To delete it: oc -n openshift-virtualization-os-images delete datasource/<disk>", why: "In openshift-virtualization-os-images: what Windows Templates point at to find the golden disk." }
         - { kind: Template, name: "an existing Windows Template it updates, or a custom one the user names (optional)", cleanup: "Kept when the tool is removed. A custom one: oc -n openshift delete template/<name>", why: "In openshift (TEMPLATE_NAMESPACE): points the Template at the golden disk's DataSource." }
   versions:
+    - version: "1.2.1"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-windows-builder:1.2.1-ocp4.21
+      gitRef: v1.2.1
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-windows-builder/5923b567e573ad79941b955f603f55c43340d3dc/deploy/bundle.yaml
+      deploySHA256: "ea3c321bf7ce22cd31829a1a4941519160143cbd7f71fb85673f054782da9902"
+      minStorefront: "1.7.0"
+    - version: "1.2.1"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-windows-builder:1.2.1-ocp4.22
+      gitRef: v1.2.1
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-windows-builder/5923b567e573ad79941b955f603f55c43340d3dc/deploy/bundle.yaml
+      deploySHA256: "ea3c321bf7ce22cd31829a1a4941519160143cbd7f71fb85673f054782da9902"
+      minStorefront: "1.7.0"
     - version: "1.0.0"
       channel: stable
       openshift: ["4.21"]

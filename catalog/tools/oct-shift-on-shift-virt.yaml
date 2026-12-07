@@ -67,6 +67,22 @@ spec:
         - { kind: Route, name: per nested cluster (optional), why: "Publishes the nested API and console on the host's apps domain when externalAccess.hostRoutes is on. With externalAccess.publishAppRoutes it also publishes every route of the nested cluster outside openshift-* and kube-* namespaces under the host's *.apps (a route opts out with the annotation sos.octools.io/publish-host-route=false)." }
     secrets: { access: cluster, why: Nested clusters' pull secrets and kubeconfigs in their namespaces (granted cluster-wide today). }
   versions:
+    - version: "0.8.1"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-shift-on-shift-virt:0.8.1-ocp4.21
+      gitRef: v0.8.1
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-shift-on-shift-virt/0ad6704dc67b37d94259963bfad3dde85c281c55/deploy/bundle.yaml
+      deploySHA256: "0d66fb58d4522baa1a7e91a3e22604d71301a74dc0f0499a2e751c86d0d8070f"
+      minStorefront: "1.7.0"
+    - version: "0.8.1"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-shift-on-shift-virt:0.8.1-ocp4.22
+      gitRef: v0.8.1
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-shift-on-shift-virt/0ad6704dc67b37d94259963bfad3dde85c281c55/deploy/bundle.yaml
+      deploySHA256: "0d66fb58d4522baa1a7e91a3e22604d71301a74dc0f0499a2e751c86d0d8070f"
+      minStorefront: "1.7.0"
     - version: "0.1.0"
       channel: stable
       openshift: ["4.21"]

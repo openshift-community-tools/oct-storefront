@@ -61,6 +61,22 @@ spec:
         - { kind: RoleBinding, name: discovery-service-image-export, cleanup: "oc delete rolebinding discovery-service-image-export -n openshift-virtualization-os-images", why: "In each image namespace (IMAGE_NAMESPACES, default openshift-virtualization-os-images), on the first image prepare there, with the preparing user's own token: binds ClusterRole discovery-service-image-export to the discovery-service ServiceAccount. Not in the bundle because that namespace exists only with OpenShift Virtualization. Only someone who may grant those rules there (for example a cluster admin) can create it." }
     secrets: { access: namespaced, why: "VM export tokens (get only), in the image namespaces only. BMC credentials are created by the signed-in user, not by this tool." }
   versions:
+    - version: "0.3.1"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-baremetal:0.3.1-ocp4.21
+      gitRef: v0.3.1
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-baremetal/9793bf452b7d14c5e0908314c3e1b44378c2d045/deploy/bundle.yaml
+      deploySHA256: "a2e1ff4b51fb63b70bb9e65d28d95213572fdeb3689388a702e172027148aa9b"
+      minStorefront: "1.7.0"
+    - version: "0.3.1"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-baremetal:0.3.1-ocp4.22
+      gitRef: v0.3.1
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-baremetal/9793bf452b7d14c5e0908314c3e1b44378c2d045/deploy/bundle.yaml
+      deploySHA256: "a2e1ff4b51fb63b70bb9e65d28d95213572fdeb3689388a702e172027148aa9b"
+      minStorefront: "1.7.0"
     - version: "0.1.1"
       channel: stable
       openshift: ["4.21"]
