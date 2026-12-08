@@ -9,7 +9,7 @@ Directory (preferred): `oct-storefront`. Plugin ID: **`oct-storefront`**. Images
 
 This webpack bundle must **not** contain extension pages. Hubs list tiles; **Open** goes to the extension plugin. Do not rename plugin ID `oct-storefront` (breaking install). Do not `oc apply` unless asked.
 
-**Current version:** `1.8.0` (package.json / consolePlugin.version). Companion `catalog-service` image: `oct-storefront-catalog:1.2.0`.
+**Current version:** `1.8.1` (package.json / consolePlugin.version). Companion `catalog-service` image: `oct-storefront-catalog:1.2.0`.
 
 Hub pages show when the public catalog was last checked, with **Check for updates** (`refreshPublicCatalogIntoCache(true)` skips the one-hour `SYNC_TTL_MS`). The automatic sync still runs at most hourly on a Community Tools page load.
 
@@ -113,11 +113,12 @@ Legacy rows (`openshift: "4.22"` without `version`) still parse.
 
 | Action | Behavior |
 | --- | --- |
-| **Add** (not installed) | Newest **stable** semver whose `openshift` list includes the cluster. One-click Add uses that default. **Choose version** (when more than one compatible semver exists) opens a picker, latest selected. Unknown cluster → user pick. Never pick an OCP-incompatible row when cluster minor is known. |
+| **Add** (not installed) | Newest **stable** semver whose `openshift` list includes the cluster. One-click Add uses that default. **Choose version** (when more than one compatible semver exists) opens a picker, latest selected. Unknown cluster → user pick. Never pick an OCP-incompatible row when cluster minor is known. The tile shows the version one-click Add installs (`addVersionFor`): “Latest x.y.z”, or “Add installs x.y.z” when that isn't the newest compatible one (a pin, or newer versions this storefront can't install); nothing when Add would ask, or when whether the tool is installed can't be read (no Console config and no readable plugin list). |
 | **Pin** | `spec.pinVersion` (or spec `version:`) is the Add **default**, not a lock. The user can still pick another compatible semver. |
 | **Enable** | Re-enables `spec.plugins`. **Does not** change the Deployment image. |
 | **Update** | Explicit click to the newest compatible semver. Never auto. Tile shows “Update available (x.y.z)”. See **How Add and Update apply manifests** below for what an update changes, and when an update is held back (“x.y.z available; update the storefront first”). |
 | **Change version** | Explicit picker of any compatible semver (including older). Same ConsolePlugin name; one running version. |
+| **Loading** | Until the synced catalog is in, the tiles show the bundled catalog, so Add, Update, Choose version and Change version are disabled (“Loading catalog…”), and the version lines, the tiles' download and rating stats and the “public catalog unreachable” alert are hidden. `catalogLoading` waits for the cache watch to answer and, only over a cache holding the bundled seed (a new install, a re-seed after a storefront upgrade), for the hub's mount sync and then for its write to reach the watch. A cache an earlier sync filled never waits (hourly syncs disable nothing), nor does an unreadable cache or a failed sync. The hub latches it (`loadingStep`: once false after the mount sync, false for the page; never while the mount sync runs, since a storefront upgrade re-seeds the old cache the watch delivered first) and stops waiting 15 s after the mount sync finished (`CATALOG_LOADING_CAP_MS`) or 60 s after the page mounted (`CATALOG_LOADING_MOUNT_CAP_MS`). |
 | **Remove** | Disables this plugin only. Leaves Deployment. Does not uninstall other tools or other pinned plugins. |
 | **Same plugin ID** | One ConsolePlugin name = **one running version**. 1.2 does not run beside 1.1 under the same ID. Legacy stays on 1.1 by **not** clicking Update. |
 
@@ -152,7 +153,7 @@ Git: tags `v1.2.0`; optional `ocp-4.22` branch for PF/API. A `v1.2.0` tag can li
 
 Supported kinds are `KIND_MODELS` in `src/utils/k8s-models.ts` (the cluster `Console` config is not one); `validate-catalog.sh` fails when a bundle uses another kind. CRDs are applied first.
 
-**Installed version:** for the storefront itself, the deployed version (the `oct-storefront` Deployment's image tag), else its `installed.json` record, else its `STOREFRONT_VERSION`; for other tools `installed.json` (written by Add/Update; from 1.8.0 its `image` is the bundle's pinned plugin image for a row with `deploySHA256`), else read from the running plugin Deployment's image (`detectInstalledVersion`), so tools installed by hand still get update notifications.
+**Installed version:** for the storefront itself, the deployed version (the `oct-storefront` Deployment's image tag), else its `installed.json` record, else its `STOREFRONT_VERSION`; for other tools `installed.json` (written by Add/Update; from 1.8.0 its `image` is the bundle's pinned plugin image for a row with `deploySHA256`), else read from the running plugin Deployment's image (`detectInstalledVersion`), so tools installed by hand still get update notifications. When the ConsolePlugin list is readable, a tool whose plugin is neither present nor enabled shows no installed version even if `installed.json` has a record (deleted by hand after Remove): its tile offers Add, not Update (`tileInstalledVersion`).
 
 ## Storefront self-update
 

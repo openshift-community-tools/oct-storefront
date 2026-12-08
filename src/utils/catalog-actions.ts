@@ -57,6 +57,7 @@ import {
   findVersionForSemver,
   imageForRow,
   openshiftList,
+  pickToolVersion,
 } from './catalog-types';
 import {
   mergePublicIntoTool,
@@ -360,7 +361,13 @@ export async function ensureCacheSeeded(): Promise<void> {
   if (needsReseed && existing?.data?.['installed.json']) {
     data['installed.json'] = existing.data['installed.json'];
   }
-  await writeConfigMap(CACHE_CONFIGMAP, data);
+  try {
+    await writeConfigMap(CACHE_CONFIGMAP, data);
+  } catch (e) {
+    // No cache yet and the create says it exists: another tab seeded it meanwhile.
+    if (!existing && httpCode(e) === 409) return;
+    throw e;
+  }
 }
 
 // New releases must reach clusters the same day: an hour keeps the
@@ -507,6 +514,18 @@ export function storefrontVersionOf(dep?: DeploymentLike): { version: string; im
 /** The storefront tile's installed version: the deployed one, else its own record, else this tab's. */
 export function storefrontTileVersion(deployed: string | undefined, record: string | undefined): string {
   return deployed || record || STOREFRONT_VERSION;
+}
+
+/**
+ * The installed version a tile shows for a tool other than the storefront: its installed.json
+ * record, else the version read from its running Deployment. When the ConsolePlugin list is
+ * readable, only for a tool that is installed (its ConsolePlugin exists or is enabled): a
+ * tool deleted by hand keeps its installed.json record but isn't installed. When the list
+ * can't be read (not yet loaded, or no access), the record is shown as before.
+ */
+export function tileInstalledVersion(s: { installed: boolean; pluginsKnown: boolean; record?: string; detected?: string }): string | undefined {
+  if (s.pluginsKnown && !s.installed) return undefined;
+  return s.record || (s.installed ? s.detected : undefined);
 }
 
 /** Why a watched storefront ConfigMap can't be read, or '' (also when it doesn't exist yet: not seeded). */
@@ -732,6 +751,83 @@ export function installableDefault(tool: CommunityTool, picked: ToolVersion | un
     if (row && !installBlocker(tool, row)) return row;
   }
   return null;
+}
+
+/**
+ * The version a tile shows for a tool that isn't installed: the one one-click Add would
+ * install on this cluster (the default pick, through installableDefault, as the hub's
+ * requestAdd does), and whether it is the newest compatible one ("Latest") or not (a
+ * pinVersion, or newer versions this storefront can't install). undefined when Add would
+ * open the picker without a default (cluster version unknown with several rows, none for
+ * this OpenShift minor, a pin that doesn't fit) or nothing is installable.
+ */
+export function addVersionFor(tool: CommunityTool, clusterMinor: string): { version: string; latest: boolean } | undefined {
+  const picked = pickToolVersion(tool.spec, clusterMinor);
+  if (picked.status !== 'matched' && picked.status !== 'single') return undefined;
+  const row = installableDefault(tool, picked.version, clusterMinor);
+  if (!row?.version) return undefined;
+  return { version: row.version, latest: row.version === compatibleSemvers(tool.spec, clusterMinor)[0] };
+}
+
+/** What catalogLoading decides from. */
+export type CatalogLoadingInput = {
+  /** The cache ConfigMap watch has answered (the ConfigMap, or an error such as 404). */
+  cacheLoaded: boolean;
+  /** cacheReadError: an unreadable cache never loads, so nothing waits for it. */
+  cacheError: string;
+  /** The watched cache's sync.json. */
+  sync: SyncStatus;
+  /** The hub's mount sync (ensureCacheSeeded, then refreshPublicCatalogIntoCache) is still running. */
+  startupPending: boolean;
+  /** What that sync returned (undefined when it failed). */
+  startupStatus?: SyncStatus;
+};
+
+/**
+ * Whether the hub is still loading the synced catalog, so the actions that read versions
+ * from it (Add, Update, Choose version, Change version) and the tiles' version lines wait.
+ * Until then the tiles show the bundled catalog (toolsFromCache's fallback), and a picker
+ * opened then would offer only the bundled versions.
+ *
+ * Only a cache that holds the bundled seed (sync source "bundled": just seeded, or
+ * re-seeded after a storefront upgrade, or no cache yet) waits: while the mount sync runs,
+ * and after it synced from the public catalog until the watch has delivered what it
+ * wrote. A cache an earlier sync filled never waits, so routine hourly syncs don't
+ * disable anything. Everything else fails open: the cache's catalog is what there is.
+ * The hub latches the answer (loadingStep): once false, it stays false for the page.
+ */
+export function catalogLoading(s: CatalogLoadingInput): boolean {
+  if (s.cacheError) return false;
+  if (!s.cacheLoaded) return true;
+  if (s.sync.source !== 'bundled') return false;
+  if (s.startupPending) return true;
+  const done = s.startupStatus;
+  const wrote = done?.ok && done.source === 'public' && done.checkedAt ? Date.parse(done.checkedAt) : NaN;
+  if (Number.isNaN(wrote)) return false;
+  const seen = s.sync.checkedAt ? Date.parse(s.sync.checkedAt) : NaN;
+  return !(seen >= wrote);
+}
+
+/** How long after the mount sync finished the hub waits for the synced catalog at most. */
+export const CATALOG_LOADING_CAP_MS = 15000;
+
+/** How long after the hub mounted it waits at most, even if the mount sync never finishes. */
+export const CATALOG_LOADING_MOUNT_CAP_MS = 60000;
+
+/**
+ * One step of the hub's loading latch. settled: loading was already false once on this
+ * page after the mount sync; capped: CATALOG_LOADING_CAP_MS have passed since the mount
+ * sync finished, or CATALOG_LOADING_MOUNT_CAP_MS since the hub mounted. Once settled, later
+ * cache contents (a sync.json with an older checkedAt from a tab whose clock is behind,
+ * out-of-order writes, a removed sync.json) never disable the actions again. It never
+ * settles while the mount sync runs: on the first load after a storefront upgrade the
+ * watch first delivers the old cache, which the mount sync then re-seeds, and that seed
+ * must wait.
+ */
+export function loadingStep(settled: boolean, input: CatalogLoadingInput & { capped: boolean }): { loading: boolean; settled: boolean } {
+  if (settled || input.capped) return { loading: false, settled: true };
+  const loading = catalogLoading(input);
+  return { loading, settled: !loading && !input.startupPending };
 }
 
 /**

@@ -220,7 +220,7 @@ export const CategoryHubPage: FC<{ category: ToolCategory }> = ({ category }) =>
                 )}
               </Alert>
             </StackItem>
-          ) : !catalog.sync.ok ? (
+          ) : !catalog.loading && !catalog.sync.ok ? (
             <StackItem>
               <Alert isInline variant="info" title={t('Catalog stats are local — public catalog unreachable.')}>
                 {catalog.sync.message ||
@@ -324,6 +324,7 @@ export const CategoryHubPage: FC<{ category: ToolCategory }> = ({ category }) =>
                     item={item}
                     preferPublic={catalog.preferPublic}
                     busy={catalog.busyId === item.id}
+                    loading={catalog.loading}
                     onAdd={() => requestAdd(item)}
                     onEnable={() => catalog.enable(item)}
                     onUpdate={() => catalog.update(item)}
