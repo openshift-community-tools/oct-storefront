@@ -32,6 +32,8 @@ export const ExtensionTile: FC<{
   item: CatalogItem;
   preferPublic: boolean;
   busy: boolean;
+  /** The synced catalog isn't loaded yet: version lines are hidden and version actions wait. */
+  loading?: boolean;
   onAdd: () => void;
   onEnable: () => void;
   onUpdate: () => void;
@@ -39,7 +41,7 @@ export const ExtensionTile: FC<{
   onRemove: () => void;
   onRemoveFromCatalog?: () => void;
   onRate: (stars: number) => void;
-}> = ({ item, preferPublic, busy, onAdd, onEnable, onUpdate, onRemove, onRemoveFromCatalog, onChangeVersion, onRate }) => {
+}> = ({ item, preferPublic, busy, loading = false, onAdd, onEnable, onUpdate, onRemove, onRemoveFromCatalog, onChangeVersion, onRate }) => {
   const { t } = useTranslation('plugin__oct-storefront');
   const navigate = useNavigate();
   const { tool, stats, enabled, installed } = item;
@@ -53,6 +55,9 @@ export const ExtensionTile: FC<{
   const updateVer = item.updateAvailable?.version;
   const canPickVersion = (item.compatibleSemvers || []).length > 1;
   const icon = resolveTileIcon(tool);
+  // Add, Update and the pickers read versions from the catalog: until the synced one is
+  // in they would offer the bundled catalog's, so they wait (aria-disabled keeps the title).
+  const waiting = loading ? { isAriaDisabled: true, title: t('Loading catalog…') } : {};
 
   return (
     <article className="ct-tile" id={`ct-tile-${item.id}`}>
@@ -93,31 +98,41 @@ export const ExtensionTile: FC<{
       {item.installedVersion ? (
         <p className="ct-tile__meta">{t('Installed {{version}}', { version: item.installedVersion })}</p>
       ) : null}
-      {updateVer ? (
+      {!installed && item.addVersion && !loading ? (
+        <p className="ct-tile__meta">
+          {item.addVersion.latest
+            ? t('Latest {{version}}', { version: item.addVersion.version })
+            : t('Add installs {{version}}', { version: item.addVersion.version })}
+        </p>
+      ) : null}
+      {updateVer && !loading ? (
         <p className="ct-tile__update">{t('Update available ({{version}})', { version: updateVer })}</p>
       ) : null}
-      {item.updateBlocked ? (
+      {item.updateBlocked && !loading ? (
         <p className="ct-tile__meta" title={item.updateBlocked.reason}>
           {item.updateBlocked.storefrontFix
             ? t('{{version}} available; update the storefront first', { version: item.updateBlocked.version })
             : t('{{version}} available; this storefront can\'t install it', { version: item.updateBlocked.version })}
         </p>
       ) : null}
-      <div className="ct-tile__stats">
-        <div className="ct-stars" role="group" aria-label={t('Rating')}>
-          {[1, 2, 3, 4, 5].map((n) => (
-            <Star key={n} filled={n <= shown} onClick={() => onRate(n)} disabled={busy} />
-          ))}
-          <span className="ct-tile__stat-text" title={t('Average of all clusters that rated this tool')}>
-            {mine ? t('Your rating {{stars}} · ', { stars: mine }) : ''}
-            {t('avg {{avg}} ({{count}})', {
-              avg: avg ? avg.toFixed(1) : '—',
-              count: (preferPublic ? stats.publicRatingCount : stats.ratingCount) || stats.ratingCount || 0,
-            })}
-          </span>
+      {/* Until the synced catalog is in, the stats would be the local ones only. */}
+      {!loading ? (
+        <div className="ct-tile__stats">
+          <div className="ct-stars" role="group" aria-label={t('Rating')}>
+            {[1, 2, 3, 4, 5].map((n) => (
+              <Star key={n} filled={n <= shown} onClick={() => onRate(n)} disabled={busy} />
+            ))}
+            <span className="ct-tile__stat-text" title={t('Average of all clusters that rated this tool')}>
+              {mine ? t('Your rating {{stars}} · ', { stars: mine }) : ''}
+              {t('avg {{avg}} ({{count}})', {
+                avg: avg ? avg.toFixed(1) : '—',
+                count: (preferPublic ? stats.publicRatingCount : stats.ratingCount) || stats.ratingCount || 0,
+              })}
+            </span>
+          </div>
+          <span className="ct-tile__stat-text">{t('{{count}} downloads', { count: downloads })}</span>
         </div>
-        <span className="ct-tile__stat-text">{t('{{count}} downloads', { count: downloads })}</span>
-      </div>
+      ) : null}
       <div className="ct-tile__actions">
         {enabled ? (
           <>
@@ -127,12 +142,12 @@ export const ExtensionTile: FC<{
               </Button>
             ) : null}
             {updateVer ? (
-              <Button variant="link" isInline onClick={onUpdate} isDisabled={busy}>
+              <Button variant="link" isInline onClick={onUpdate} isDisabled={busy} {...waiting}>
                 {t('Update')}
               </Button>
             ) : null}
             {canPickVersion ? (
-              <Button variant="link" isInline onClick={onChangeVersion} isDisabled={busy}>
+              <Button variant="link" isInline onClick={onChangeVersion} isDisabled={busy} {...waiting}>
                 {t('Change version')}
               </Button>
             ) : null}
@@ -153,11 +168,11 @@ export const ExtensionTile: FC<{
           </Button>
         ) : (
           <>
-            <Button variant="link" isInline onClick={onAdd} isDisabled={busy}>
+            <Button variant="link" isInline onClick={onAdd} isDisabled={busy} {...waiting}>
               {t('Add')}
             </Button>
             {canPickVersion ? (
-              <Button variant="link" isInline onClick={onChangeVersion} isDisabled={busy}>
+              <Button variant="link" isInline onClick={onChangeVersion} isDisabled={busy} {...waiting}>
                 {t('Choose version')}
               </Button>
             ) : null}

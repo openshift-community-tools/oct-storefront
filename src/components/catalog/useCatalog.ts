@@ -34,6 +34,10 @@ import {
   detectInstalledVersion,
   enableExtension,
   installBlock,
+  addVersionFor,
+  CATALOG_LOADING_CAP_MS,
+  CATALOG_LOADING_MOUNT_CAP_MS,
+  loadingStep,
   ensureCacheSeeded,
   externalToolsFromCache,
   installedFromCache,
@@ -48,6 +52,7 @@ import {
   ownsStorefrontNamespace,
   cacheReadError,
   storefrontTileVersion,
+  tileInstalledVersion,
   storefrontVersionOf,
   visibleCommunityTools,
 } from '../../utils/catalog-actions';
@@ -101,7 +106,7 @@ async function sha256(input: string): Promise<string> {
 }
 
 export function useCatalog(category: ToolCategory) {
-  const [cacheCm, , cacheLoadError] = useK8sWatchResource<ConfigMapKind>({
+  const [cacheCm, cacheLoaded, cacheLoadError] = useK8sWatchResource<ConfigMapKind>({
     groupVersionKind: { version: 'v1', kind: 'ConfigMap' },
     name: CACHE_CONFIGMAP,
     namespace: STOREFRONT_NS,
@@ -123,7 +128,7 @@ export function useCatalog(category: ToolCategory) {
     namespace: STOREFRONT_NS,
   });
   const deployedStorefrontVersion = storefrontVersionOf(storefrontDeployment)?.version;
-  const [plugins] = useK8sWatchResource<PluginKind[]>({
+  const [plugins, pluginsLoaded, pluginsLoadError] = useK8sWatchResource<PluginKind[]>({
     groupVersionKind: { group: 'console.openshift.io', version: 'v1', kind: 'ConsolePlugin' },
     isList: true,
   });
@@ -163,17 +168,22 @@ export function useCatalog(category: ToolCategory) {
     }
   }, [cv]);
 
+  // The mount sync: seed the cache if needed, then refresh it from the public catalog when
+  // the last sync is old. Its outcome tells catalogLoading when the synced catalog is in.
+  const [startup, setStartup] = useState<{ pending: boolean; status?: SyncStatus }>({ pending: true });
   useEffect(() => {
     let cancelled = false;
     (async () => {
+      let status: SyncStatus | undefined;
       try {
         await ensureCacheSeeded();
         if (!cancelled) {
-          await refreshPublicCatalogIntoCache();
+          status = await refreshPublicCatalogIntoCache();
         }
       } catch {
         /* fail-open */
       }
+      if (!cancelled) setStartup({ pending: false, status });
     })();
     return () => {
       cancelled = true;
@@ -189,6 +199,33 @@ export function useCatalog(category: ToolCategory) {
   const sync: SyncStatus = syncFromCache(cacheCm);
   const installedMap = useMemo(() => installedFromCache(cacheCm), [cacheCm]);
   const preferPublic = Boolean(sync.ok && sync.source === 'public');
+  const cacheError = cacheReadError(cacheLoadError);
+  // Until the synced catalog is in, the tiles show the bundled one: version actions wait.
+  // Latched (once false after the mount sync, false for this page) and capped
+  // CATALOG_LOADING_CAP_MS after the mount sync finished, or CATALOG_LOADING_MOUNT_CAP_MS
+  // after mount if it never does, so nothing can leave the actions disabled until a reload.
+  const [loadingCapped, setLoadingCapped] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setLoadingCapped(true), CATALOG_LOADING_MOUNT_CAP_MS);
+    return () => clearTimeout(timer);
+  }, []);
+  useEffect(() => {
+    if (startup.pending) return undefined;
+    const timer = setTimeout(() => setLoadingCapped(true), CATALOG_LOADING_CAP_MS);
+    return () => clearTimeout(timer);
+  }, [startup.pending]);
+  const [loadingSettled, setLoadingSettled] = useState(false);
+  const { loading, settled: settledNow } = loadingStep(loadingSettled, {
+    cacheLoaded: Boolean(cacheLoaded) || Boolean(cacheLoadError),
+    cacheError,
+    sync,
+    startupPending: startup.pending,
+    startupStatus: startup.status,
+    capped: loadingCapped,
+  });
+  useEffect(() => {
+    if (settledNow && !loadingSettled) setLoadingSettled(true);
+  }, [settledNow, loadingSettled]);
 
   // The cache's catalog, as the tiles show it. A corrupt cache falls back to the bundled
   // catalog with a warning; publicCatalog: off hides tools that came only from the public catalog.
@@ -255,24 +292,36 @@ export function useCatalog(category: ToolCategory) {
       .map((t) => {
         const plugin = t.spec.consolePlugin;
         const enabled = enabledPlugins.includes(plugin);
+        const installed = enabled || pluginNames.has(plugin);
         const installedVersion =
-          t.metadata.name === PLUGIN_ID && (enabled || pluginNames.has(plugin))
+          t.metadata.name === PLUGIN_ID && installed
             ? storefrontTileVersion(deployedStorefrontVersion, installedMap[PLUGIN_ID]?.version)
-            : installedMap[t.metadata.name]?.version || (enabled || pluginNames.has(plugin) ? detected[t.metadata.name] : undefined);
+            : tileInstalledVersion({
+                installed,
+                pluginsKnown: Boolean(pluginsLoaded) && !pluginsLoadError,
+                record: installedMap[t.metadata.name]?.version,
+                detected: detected[t.metadata.name],
+              });
         const newer = pickAvailableUpdate(t.spec, installedVersion, clusterVersion);
         const blocked = newer ? installBlock(t, newer) : undefined;
         const picked = pickToolVersion(t.spec, clusterVersion);
+        // Without the Console config and a readable plugin list (a typical non-admin),
+        // "not installed" is only a guess: show no Add version then. The storefront is installed.
+        const installUnknown =
+          Boolean(consoleLoadError) && (Boolean(pluginsLoadError) || pluginNames.size === 0);
         return {
           id: t.metadata.name,
           tool: t,
           stats: statsFor(t.metadata.name, stats),
-          installed: enabled || pluginNames.has(plugin),
+          installed,
           enabled,
           enabledUnknown: Boolean(consoleLoadError) && !enabled,
           installedVersion,
           updateAvailable: blocked ? undefined : newer,
           updateBlocked: blocked && newer?.version ? { version: newer.version, ...blocked } : undefined,
           compatibleSemvers: compatibleSemvers(t.spec, clusterVersion),
+          addVersion:
+            installed || installUnknown || t.metadata.name === PLUGIN_ID ? undefined : addVersionFor(t, clusterVersion),
           securityLevel: levelOf(peekDeployYaml(t, picked.version), ownsStorefrontNamespace(t)),
           publicOnly: t.spec.source === 'community' && !bundledIds.has(t.metadata.name),
         };
@@ -303,6 +352,8 @@ export function useCatalog(category: ToolCategory) {
     detected,
     clusterVersion,
     consoleLoadError,
+    pluginsLoaded,
+    pluginsLoadError,
     deployedStorefrontVersion,
   ]);
 
@@ -556,6 +607,8 @@ export function useCatalog(category: ToolCategory) {
     cancelReview,
     policyState,
     /** Why the catalog cache can't be read (for example no access), or ''. */
-    cacheError: cacheReadError(cacheLoadError),
+    cacheError,
+    /** The synced catalog isn't in yet (catalogLoading): Add, Update and the version pickers wait. */
+    loading,
   };
 }

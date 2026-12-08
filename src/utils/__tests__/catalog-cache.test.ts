@@ -28,8 +28,12 @@ vi.mock('../../../catalog/deploy/oct-must-gather.yaml', async () => ({ default: 
 import { consoleFetchJSON, k8sCreate, k8sGet, k8sPatch } from '@openshift-console/dynamic-plugin-sdk';
 import { load } from 'js-yaml';
 import {
+  addVersionFor,
   bundledCommunityTools,
+  catalogLoading,
+  CatalogLoadingInput,
   ensureCacheSeeded,
+  loadingStep,
   externalToolsFromCache,
   installableDefault,
   pickerBlockers,
@@ -38,6 +42,7 @@ import {
   setPluginEnabled,
   storefrontTileVersion,
   storefrontVersionOf,
+  tileInstalledVersion,
   toolsFromCache,
   visibleCommunityTools,
 } from '../catalog-actions';
@@ -256,6 +261,156 @@ describe('pickerBlockers (the version picker disables what would fail)', () => {
   });
 });
 
+describe('addVersionFor (the version an uninstalled tile shows)', () => {
+  const bundled = (id: string) => bundledCommunityTools().find((t) => t.metadata.name === id)!;
+  const row = (version: string, openshift: string, extra: Record<string, unknown> = {}) => ({
+    version,
+    channel: 'stable',
+    openshift,
+    image: `quay.io/x/tool:${version}-ocp${openshift}`,
+    ...extra,
+  });
+
+  it("is the newest compatible version for a plugin-only tool, as one-click Add picks it", () => {
+    const bond = bundled('oct-network-bond');
+    const newest = compatibleSemvers(bond.spec, '4.22')[0];
+    expect(addVersionFor(bond, '4.22')).toEqual({ version: newest, latest: true });
+  });
+
+  it('is the newest installable version, not "Latest", when this storefront cannot install the newest', () => {
+    const sos = bundled('oct-shift-on-shift-virt');
+    const tool = { ...sos, spec: { ...sos.spec, versions: [...sos.spec.versions!, row('9.9.9', '4.22')] } };
+    const oneClick = installableDefault(tool, tool.spec.versions!.find((v) => v.version === '9.9.9'), '4.22');
+    expect(oneClick?.version).toBeTruthy();
+    expect(addVersionFor(tool, '4.22')).toEqual({ version: oneClick!.version, latest: false });
+  });
+
+  it('follows a pinVersion and does not call it "Latest"', () => {
+    const bond = bundled('oct-network-bond');
+    const tool = { ...bond, spec: { ...bond.spec, versions: [row('0.1.0', '4.22'), row('0.2.0', '4.22')], pinVersion: '0.1.0' } };
+    expect(addVersionFor(tool, '4.22')).toEqual({ version: '0.1.0', latest: false });
+  });
+
+  it('is undefined when nothing is installable or Add would ask for a version', () => {
+    const sos = bundled('oct-shift-on-shift-virt');
+    const onlyNewer = { ...sos, spec: { ...sos.spec, versions: [row('9.9.9', '4.22')] } };
+    expect(addVersionFor(onlyNewer, '4.22')).toBeUndefined();
+    const bond = bundled('oct-network-bond');
+    const old = { ...bond, spec: { ...bond.spec, versions: [row('0.1.0', '4.20'), row('0.2.0', '4.20')] } };
+    expect(addVersionFor(old, '4.22')).toBeUndefined();
+    // Cluster version unknown with several rows: Add opens the picker.
+    expect(addVersionFor(old, '')).toBeUndefined();
+  });
+});
+
+describe('tileInstalledVersion (a tool deleted by hand shows no installed version)', () => {
+  it('drops the installed.json record when the plugin list says the tool is gone', () => {
+    expect(tileInstalledVersion({ installed: false, pluginsKnown: true, record: '1.0.1' })).toBeUndefined();
+  });
+
+  it('shows the record, else the detected version, for an installed tool', () => {
+    expect(tileInstalledVersion({ installed: true, pluginsKnown: true, record: '1.0.1', detected: '1.0.0' })).toBe('1.0.1');
+    expect(tileInstalledVersion({ installed: true, pluginsKnown: true, detected: '1.0.0' })).toBe('1.0.0');
+  });
+
+  it('keeps the record when the plugin list cannot be read (not loaded yet, or no access)', () => {
+    expect(tileInstalledVersion({ installed: false, pluginsKnown: false, record: '1.0.1', detected: '1.0.0' })).toBe('1.0.1');
+    expect(tileInstalledVersion({ installed: false, pluginsKnown: false, detected: '1.0.0' })).toBeUndefined();
+  });
+});
+
+describe('catalogLoading (version actions wait for the synced catalog)', () => {
+  const pub = (iso: string) => ({ ok: true, source: 'public' as const, checkedAt: iso });
+  const seed = (iso?: string) => ({ ok: false, source: 'bundled' as const, ...(iso ? { checkedAt: iso } : {}) });
+  const filled = pub('2026-12-08T10:00:00Z');
+  const base: CatalogLoadingInput = { cacheLoaded: true, cacheError: '', sync: filled, startupPending: false };
+
+  it('waits until the cache watch has answered', () => {
+    expect(catalogLoading({ ...base, cacheLoaded: false, sync: seed(), startupPending: true })).toBe(true);
+  });
+
+  it('never waits for a cache it cannot read', () => {
+    expect(catalogLoading({ ...base, cacheLoaded: false, cacheError: 'forbidden', startupPending: true })).toBe(false);
+  });
+
+  it('waits while the mount sync runs over the bundled seed (new install, storefront upgrade, no cache yet)', () => {
+    expect(catalogLoading({ ...base, sync: seed('2026-12-08T10:00:00Z'), startupPending: true })).toBe(true);
+    expect(catalogLoading({ ...base, sync: seed(), startupPending: true })).toBe(true);
+  });
+
+  it('never waits over a cache an earlier sync filled, during or after the mount sync', () => {
+    expect(catalogLoading({ ...base, startupPending: true })).toBe(false);
+    expect(catalogLoading({ ...base, sync: { ok: false, source: 'cache', checkedAt: '2026-12-08T10:00:00Z' }, startupPending: true })).toBe(false);
+    // The hourly sync wrote a newer sync.json the watch hasn't delivered yet (or polls every 30 s): no wait.
+    expect(catalogLoading({ ...base, sync: filled, startupStatus: pub('2026-12-08T11:00:00Z') })).toBe(false);
+  });
+
+  it('over the bundled seed, after a public sync, waits until the watch has delivered what it wrote', () => {
+    const wrote = pub('2026-12-08T11:00:00Z');
+    expect(catalogLoading({ ...base, sync: seed('2026-12-08T10:59:50Z'), startupStatus: wrote })).toBe(true);
+    expect(catalogLoading({ ...base, sync: wrote, startupStatus: wrote })).toBe(false);
+    expect(catalogLoading({ ...base, sync: pub('2026-12-08T11:00:05Z'), startupStatus: wrote })).toBe(false);
+  });
+
+  it('over the bundled seed, fails open once the mount sync is done without a public catalog', () => {
+    expect(catalogLoading({ ...base, sync: seed() })).toBe(false); // the sync threw (no write access, say)
+    expect(catalogLoading({ ...base, sync: seed(), startupStatus: { ok: false, source: 'cache', checkedAt: '2026-12-08T11:00:00Z' } })).toBe(false);
+    // publicCatalog: off answers without writing.
+    expect(catalogLoading({ ...base, sync: seed(), startupStatus: { ok: true, source: 'cache', checkedAt: '2026-12-08T11:00:00Z' } })).toBe(false);
+    expect(catalogLoading({ ...base, sync: seed(), startupStatus: { ok: true, source: 'public', checkedAt: 'not a date' } })).toBe(false);
+  });
+});
+
+describe('loadingStep (the hub latches catalogLoading and caps it)', () => {
+  const pub = (iso: string) => ({ ok: true, source: 'public' as const, checkedAt: iso });
+  const wrote = pub('2026-12-08T11:00:00Z');
+  const seeded = { ok: false, source: 'bundled' as const, checkedAt: '2026-12-08T10:59:50Z' };
+  type Step = CatalogLoadingInput & { capped: boolean };
+  const start: Step = { cacheLoaded: true, cacheError: '', sync: seeded, startupPending: true, capped: false };
+  /** Feeds the inputs through the latch as the hook does, render by render. */
+  const run = (steps: Step[]) => {
+    let settled = false;
+    return steps.map((step) => {
+      const next = loadingStep(settled, step);
+      settled = next.settled;
+      return next.loading;
+    });
+  };
+
+  it('stays loaded when a later sync.json is older (a tab whose clock is behind, writes out of order)', () => {
+    const done: Step = { ...start, startupPending: false, startupStatus: wrote, sync: wrote };
+    const older = { ...done, sync: { ...seeded, checkedAt: '2026-12-08T10:00:00Z' } };
+    expect(catalogLoading(older)).toBe(true); // the raw answer would disable the actions again
+    expect(run([start, { ...start, startupPending: false, startupStatus: wrote }, done, older])).toEqual([true, true, false, false]);
+  });
+
+  it('stays loaded when sync.json is removed from the cache after it was seen', () => {
+    const done: Step = { ...start, startupPending: false, startupStatus: wrote, sync: wrote };
+    const removed = { ...done, sync: { ok: false, source: 'bundled' as const } };
+    expect(catalogLoading(removed)).toBe(true);
+    expect(run([done, removed])).toEqual([false, false]);
+  });
+
+  it('does not settle while the mount sync runs: a storefront upgrade re-seeds the old cache the watch delivered first', () => {
+    const oldCache = pub('2026-12-08T09:00:00Z');
+    expect(run([
+      { ...start, sync: oldCache }, // the watch delivers the old cache: nothing to wait for yet
+      start, // ensureCacheSeeded re-seeded it: wait
+      { ...start, startupPending: false, startupStatus: wrote }, // the sync wrote, the watch hasn't delivered it
+      { ...start, startupPending: false, startupStatus: wrote, sync: wrote },
+    ])).toEqual([false, true, true, false]);
+  });
+
+  it('gives up waiting at the mount cap even if the mount sync never finishes', () => {
+    expect(run([start, { ...start, capped: true }, start])).toEqual([true, false, false]);
+  });
+
+  it('gives up waiting at the cap after the mount sync finished', () => {
+    const stuck: Step = { ...start, startupPending: false, startupStatus: wrote };
+    expect(run([start, stuck, { ...stuck, capped: true }, stuck])).toEqual([true, true, false, false]);
+  });
+});
+
 type Patch = { op: string; path: string; value?: unknown };
 const patchOps = (call: number) => (vi.mocked(k8sPatch).mock.calls[call][0] as unknown as { data: Patch[] }).data;
 const getMock = vi.mocked(k8sGet) as unknown as ReturnType<typeof vi.fn>;
@@ -303,6 +458,16 @@ describe('ensureCacheSeeded (F-12)', () => {
     expect(op.value['bundled-version']).toBe(STOREFRONT_VERSION);
     expect(op.value['community.yaml']).toContain('kind: CommunityTool');
     expect(JSON.parse(op.value['sync.json']).source).toBe('bundled');
+  });
+
+  it('treats a 409 on create as seeded by another tab (fresh install, two tabs)', async () => {
+    getMock.mockRejectedValue(Object.assign(new Error('not found'), { json: { code: 404 } }));
+    vi.mocked(k8sCreate).mockReset().mockRejectedValue(Object.assign(new Error('already exists'), { json: { code: 409 } }));
+    await expect(ensureCacheSeeded()).resolves.toBeUndefined();
+    expect(k8sCreate).toHaveBeenCalledTimes(1);
+    vi.mocked(k8sCreate).mockRejectedValue(Object.assign(new Error('forbidden'), { json: { code: 403 } }));
+    await expect(ensureCacheSeeded()).rejects.toThrow(/forbidden/);
+    vi.mocked(k8sCreate).mockReset();
   });
 
   it('seeds an empty cache the first time', async () => {

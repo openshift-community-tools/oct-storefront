@@ -10,7 +10,7 @@ export const CACHE_CONFIGMAP = 'community-tools-cache';
 export const EXTERNAL_CONFIGMAP = 'community-tools-external';
 export const PLUGIN_ID = 'oct-storefront';
 /** Running storefront version — single source of truth. Must match package.json consolePlugin.version. */
-export const STOREFRONT_VERSION = '1.8.0';
+export const STOREFRONT_VERSION = '1.8.1';
 export const CATALOG_PROXY = '/api/proxy/plugin/oct-storefront/catalog-service';
 export const DEFAULT_CHANNEL = 'stable';
 
@@ -184,6 +184,11 @@ export type CatalogItem = {
   updateBlocked?: { version: string; reason: string; storefrontFix: boolean };
   /** Distinct compatible semvers for this cluster, newest first. */
   compatibleSemvers?: string[];
+  /**
+   * For a tool that isn't installed: the version one-click Add would install on this
+   * cluster, and whether it is the newest compatible one (addVersionFor).
+   */
+  addVersion?: { version: string; latest: boolean };
   /**
    * Derived privilege level of the default install manifest, when it is known
    * without fetching (bundled or inline YAML). Advisory, for the tile label.

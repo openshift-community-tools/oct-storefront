@@ -210,5 +210,8 @@
   "not pinned by sha256": "not pinned by sha256",
   "sha256 {{sha}} verified": "sha256 {{sha}} verified",
   "sha256 {{sha}} matches the catalog": "sha256 {{sha}} matches the catalog",
-  "{{version}} available; this storefront can't install it": "{{version}} available; this storefront can't install it"
+  "{{version}} available; this storefront can't install it": "{{version}} available; this storefront can't install it",
+  "Loading catalog…": "Loading catalog…",
+  "Latest {{version}}": "Latest {{version}}",
+  "Add installs {{version}}": "Add installs {{version}}"
 }

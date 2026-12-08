@@ -1866,6 +1866,18 @@ spec:
       image: quay.io/openshift-community-tools/oct-storefront:1.8.0-ocp4.22
       gitRef: v1.8.0
       deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.8.0/deploy/upgrade.yaml
+    - version: "1.8.1"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.8.1-ocp4.21
+      gitRef: v1.8.1
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.8.1/deploy/upgrade.yaml
+    - version: "1.8.1"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.8.1-ocp4.22
+      gitRef: v1.8.1
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.8.1/deploy/upgrade.yaml
 ---
 apiVersion: communitytools.io/v1alpha1
 kind: CommunityTool
