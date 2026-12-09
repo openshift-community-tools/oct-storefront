@@ -25,6 +25,11 @@ oct-storefront `docs/security-model.md` and the Security section of
 - Webhooks and admission policies (storefront 1.9.0 and later) only for the tool's own
   CRDs: every rule names their groups and resources, a webhook calls a Service of the
   bundle in the tool's namespace with `sideEffects: None`. The storefront refuses anything else.
+- CRDs only in an API group of your own, never a reserved one (`*.k8s.io`, `*.x-k8s.io`,
+  `*.openshift.io` and the operators OpenShift ships or offers: `RESERVED_API_GROUPS`). From
+  storefront 1.9.1 a CRD that already exists without the tool's `communitytools.io/extension`
+  label is refused, never redefined. No RBAC that creates or changes CustomResourceDefinitions
+  (rated privileged, `rbac-cluster-crd-write`).
 - Objects the tool creates at runtime outside its own namespace, cluster-scoped objects
   (an SCC, a Subscription, a Namespace) and RBAC grants (a RoleBinding in another
   namespace) are labelled `communitytools.io/extension: <id>` and declared in

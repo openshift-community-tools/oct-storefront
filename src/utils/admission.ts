@@ -29,9 +29,9 @@
  *    (ADMISSION_PACK_NAMES).
  *
  * The CRDs an admission object or conversion webhook names (admissionTargetCrds) must also
- * be the tool's on the cluster: not there yet, or labelled for the tool. That needs the
- * cluster, so prepareInstall and applyYaml check it (a platform CRD a bundle copies would
- * otherwise be adopted, and its resources checked by the tool).
+ * be the tool's on the cluster: not there yet, or labelled for the tool, like every CRD of a
+ * bundle (crd-rules.ts), and without the exception for CRDs created before the label. That
+ * needs the cluster, so prepareInstall and applyYaml check it (crdOwnershipProblems).
  *
  * Pure module: no console SDK imports, so CI and unit tests use it outside the browser.
  */
@@ -51,36 +51,86 @@ export const ADMISSION_KINDS = [...WEBHOOK_KINDS, 'ValidatingAdmissionPolicy', '
 export const INJECT_CABUNDLE_ANNOTATION = 'service.beta.openshift.io/inject-cabundle';
 
 /**
- * API groups an admission object may never check, even through a CRD the bundle ships: a
- * group equal to one of these or ending in "." and one of them. They are owned by
- * Kubernetes (k8s.io, kubernetes.io, x-k8s.io), by OpenShift (openshift.io), by the
- * operator framework and CoreOS components OpenShift runs (operatorframework.io,
- * coreos.com: OLM, monitoring), by the operators OpenShift ships or offers that other
- * software depends on (virtualization, bare metal, CNI and OVN networking, NMState, Rook
- * and NooBaa storage, service mesh, serverless, pipelines, cert-manager, cluster
- * management), and by the storefront itself (communitytools.io). A bundle that defines a
- * CRD in one of them copies an API someone else owns; checking it would intercept theirs.
- * The one list: docs/extension-standard.md 3.4 and docs/security-model.md name it.
+ * API groups that belong to someone else: no bundle may define a CRD in one (crd-rules.ts), and
+ * no admission object may check one, even through a CRD the bundle ships. A group is reserved
+ * when it equals one of these or ends in "." and one of them. They are owned by Kubernetes
+ * (k8s.io, kubernetes.io, x-k8s.io, k8s-sigs.io: projects such as Kueue, JobSet, the Gateway
+ * API or Cluster API come through OperatorHub, not as OCT tools), by OpenShift (openshift.io),
+ * by the operator framework and CoreOS components OpenShift runs (operatorframework.io,
+ * coreos.com: OLM, monitoring), by Red Hat (redhat.com), by the operators OpenShift ships or
+ * offers through OperatorHub that other software depends on, and by the storefront itself
+ * (communitytools.io). A bundle that defines a CRD in one of them copies an API someone else
+ * owns; applying it would redefine theirs, and checking it would intercept theirs.
+ * The one list: docs/extension-standard.md 3.4 and docs/security-model.md name it (a unit
+ * test keeps them in step).
  */
 export const RESERVED_API_GROUPS = [
+  // Kubernetes and its SIGs.
   'k8s.io',
   'kubernetes.io',
   'x-k8s.io',
+  'k8s-sigs.io',
+  // OpenShift, Red Hat, the operator framework and CoreOS components.
   'openshift.io',
+  'redhat.com',
   'coreos.com',
   'operatorframework.io',
+  // Virtualization, bare metal and networking.
   'kubevirt.io',
   'metal3.io',
   'cncf.io',
   'ovn.org',
   'nmstate.io',
+  'metallb.io',
+  // Storage, backup and migration.
   'rook.io',
+  'ceph.io',
   'noobaa.io',
+  'objectbucket.io',
+  'topolvm.io',
+  'velero.io',
+  'konveyor.io',
+  'volsync.backube',
+  // Service mesh, observability and connectivity.
   'istio.io',
+  'maistra.io',
+  'sailoperator.io',
+  'kiali.io',
+  'jaegertracing.io',
+  'opentelemetry.io',
+  'loki.grafana.com',
+  'tempo.grafana.com',
+  'rhobs',
+  'perses.dev',
+  'kuadrant.io',
+  'submariner.io',
+  // Serverless, pipelines, builds, GitOps and developer tools.
   'knative.dev',
+  'keda.sh',
   'tekton.dev',
+  'shipwright.io',
+  'argoproj.io',
+  'devfile.io',
+  'org.eclipse.che',
+  // Security, policy and node health.
   'cert-manager.io',
+  'external-secrets.io',
+  'stackrox.io',
+  'gatekeeper.sh',
+  'medik8s.io',
+  // Cluster management and automation.
   'open-cluster-management.io',
+  'ansible.com',
+  // AI and data services.
+  'opendatahub.io',
+  'kserve.io',
+  'kubeflow.org',
+  'ray.io',
+  'codeflare.dev',
+  'strimzi.io',
+  'keycloak.org',
+  'infinispan.org',
+  // The storefront.
   'communitytools.io',
 ];
 

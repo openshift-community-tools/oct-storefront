@@ -11,6 +11,7 @@
  */
 import { loadAll } from 'js-yaml';
 import { checkAdmission, checkConversionWebhooks } from './admission';
+import { reservedCrdGroup } from './crd-rules';
 import { isProtectedNamespace } from './namespaces';
 
 export type SecurityLevel = 'plugin' | 'namespaced' | 'cluster-read' | 'cluster-write' | 'privileged';
@@ -253,6 +254,11 @@ function ruleFindings(rule: ScopedRule, asCluster = false): ProfileFinding[] {
         ['mutatingwebhookconfigurations', 'validatingwebhookconfigurations', 'validatingadmissionpolicies', 'validatingadmissionpolicybindings', 'mutatingadmissionpolicies', 'mutatingadmissionpolicybindings'].some((r) => resMatch(rule.resources, r)) &&
         verbMatch(rule.verbs, WRITE_VERBS),
       'Can create, change or delete admission webhooks or policies (can intercept or switch off checks).',
+    ],
+    [
+      'rbac-cluster-crd-write',
+      groupMatch(rule.apiGroups, ['apiextensions.k8s.io']) && resMatch(rule.resources, 'customresourcedefinitions') && verbMatch(rule.verbs, WRITE_VERBS),
+      "Can create, change or delete CustomResourceDefinitions (can redefine any API at runtime, the platform's and other tools' included).",
     ],
     ['rbac-cluster-pv-create', groupMatch(rule.apiGroups, ['']) && resMatch(rule.resources, 'persistentvolumes') && verbMatch(rule.verbs, ['create', 'update', 'patch']), 'Can create PersistentVolumes (hostPath reaches node disks).'],
     ['rbac-cluster-nodes-proxy', resMatch(rule.resources, 'nodes/proxy') && verbMatch(rule.verbs, ['get', 'create']), 'Can use the node proxy (kubelet API on every node).'],
@@ -620,9 +626,21 @@ export function deriveProfile(yaml: string, opts: DeriveOptions = {}): SecurityP
       case 'PersistentVolumeClaim':
         raise('namespaced');
         break;
-      case 'CustomResourceDefinition':
+      case 'CustomResourceDefinition': {
         raise('cluster-read');
+        // A CRD in a reserved group redefines an API someone else owns (crd-rules.ts): refused.
+        const group = reservedCrdGroup(doc);
+        if (group) {
+          findings.push({
+            id: 'crd-reserved-group',
+            severity: 'high',
+            object: objName(doc),
+            level: 'privileged',
+            message: `Defines CustomResourceDefinition ${name} in API group "${group}", which is reserved for Kubernetes, OpenShift, a platform operator or the storefront (the storefront refuses it).`,
+          });
+        }
         break;
+      }
       case 'SecurityContextConstraints':
         profile.scc.push(name);
         findings.push({ id: 'scc-defined', severity: 'high', object: objName(doc), level: 'privileged', message: `Bundle defines SCC ${name}.` });

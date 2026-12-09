@@ -441,7 +441,7 @@ export function useCatalog(category: ToolCategory) {
         item.tool,
         version,
         'add',
-        (prep) => addExtension(item.tool, version, clusterVersion, { ...opts, reviewedYaml: prep.yaml, action: 'add', policy: telemetryPolicy(prep), clusterHash: clusterHashRef.current }),
+        (prep) => addExtension(item.tool, version, clusterVersion, { ...opts, reviewedYaml: prep.yaml, adoptCrds: prep.adoptCrds, action: 'add', policy: telemetryPolicy(prep), clusterHash: clusterHashRef.current }),
         `Added ${item.tool.spec.displayName}${version?.version ? ` ${version.version}` : ''}. Refresh the console to load the plugin.`,
       ),
     [gated, clusterVersion],
@@ -461,7 +461,7 @@ export function useCatalog(category: ToolCategory) {
         item.tool,
         next,
         'update',
-        (prep) => addExtension(item.tool, next, clusterVersion, { reviewedYaml: prep.yaml, action: 'update', policy: telemetryPolicy(prep) }),
+        (prep) => addExtension(item.tool, next, clusterVersion, { reviewedYaml: prep.yaml, adoptCrds: prep.adoptCrds, action: 'update', policy: telemetryPolicy(prep) }),
         `Updated ${item.tool.spec.displayName} to ${next?.version || 'the latest compatible release'}. Refresh the console.`,
       );
     },
@@ -538,6 +538,7 @@ export function useCatalog(category: ToolCategory) {
             return await addExtension(tool, picked.version, clusterVersion, {
               storageClassName: tool.spec.storageClassName,
               reviewedYaml: prep.yaml,
+              adoptCrds: prep.adoptCrds,
               action,
               policy: telemetryPolicy(prep),
               // "Already enabled" only for an update of a tool whose plugin is on.

@@ -20,6 +20,7 @@ vi.mock('@patternfly/react-core', () => {
 });
 
 import { AdmissionChecks, UnlabelledExisting, UpstreamSource } from '../InstallReviewModal';
+import { adoptedCrdNote } from '../../../utils/crd-rules';
 
 describe('existing objects on the review screen', () => {
   const objects = [
@@ -40,6 +41,13 @@ describe('existing objects on the review screen', () => {
     expect(html).toContain('would be updated to match this bundle');
     expect(html).toContain('would be used as it is');
     expect(html).not.toContain('will be updated');
+  });
+
+  it('says why a CRD from before the ownership label is adopted: what the cluster shows', () => {
+    const note = adoptedCrdNote('oct-shift-on-shift-virt');
+    const html = renderToStaticMarkup(<UnlabelledExisting objects={[{ object: 'CustomResourceDefinition/nestedclusters.octools.io', updated: true, note }]} refused={false} />);
+    expect(html).toContain('CustomResourceDefinition/nestedclusters.octools.io');
+    expect(html).toContain(`will be updated to match this bundle: ${note.replace(/'/g, '&#x27;')}`);
   });
 });
 

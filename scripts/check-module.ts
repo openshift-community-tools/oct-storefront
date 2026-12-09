@@ -22,6 +22,7 @@
  *     namespace a cluster may lack (not created by the manifests; --allow-namespace for
  *     one every cluster that can use the tool has), AUTH_MODE not in preserve-env, an
  *     image that isn't registry/repo:tag, an admission object beyond the bundle's own CRDs,
+ *     a CRD in a reserved API group (*.k8s.io, *.openshift.io...: src/utils/crd-rules.ts),
  *     no plugin image .../<tool>:<semver>-ocp<minor> (for a tool with spec.upstream, a
  *     packaged upstream project: no container named plugin in the Deployment named after
  *     spec.consolePlugin, whose image may be the upstream's own);

@@ -480,6 +480,14 @@ subjects: [{ kind: ServiceAccount, name: sa, namespace: oct-x }]`;
     ['SCC update', '[{ apiGroups: [security.openshift.io], resources: [securitycontextconstraints], verbs: [patch] }]', 'rbac-scc-write'],
     ['webhooks', '[{ apiGroups: [admissionregistration.k8s.io], resources: [mutatingwebhookconfigurations], verbs: [create] }]', 'rbac-cluster-admission-write'],
     ['VAP binding delete', '[{ apiGroups: [admissionregistration.k8s.io], resources: [validatingadmissionpolicybindings], verbs: [delete] }]', 'rbac-cluster-admission-write'],
+    ['CRD patch', '[{ apiGroups: [apiextensions.k8s.io], resources: [customresourcedefinitions], verbs: [get, patch] }]', 'rbac-cluster-crd-write'],
+    ['CRD update', '[{ apiGroups: [apiextensions.k8s.io], resources: [customresourcedefinitions], verbs: [update] }]', 'rbac-cluster-crd-write'],
+    ['CRD create', '[{ apiGroups: [apiextensions.k8s.io], resources: [customresourcedefinitions], verbs: [create] }]', 'rbac-cluster-crd-write'],
+    ['CRD delete', '[{ apiGroups: [apiextensions.k8s.io], resources: [customresourcedefinitions], verbs: [delete] }]', 'rbac-cluster-crd-write'],
+    ['CRD deletecollection', '[{ apiGroups: [apiextensions.k8s.io], resources: [customresourcedefinitions], verbs: [deletecollection] }]', 'rbac-cluster-crd-write'],
+    ['CRD any verb', '[{ apiGroups: [apiextensions.k8s.io], resources: [customresourcedefinitions], verbs: ["*"] }]', 'rbac-cluster-crd-write'],
+    ['CRD by group wildcard', '[{ apiGroups: ["*"], resources: [customresourcedefinitions], verbs: [patch] }]', 'rbac-cluster-crd-write'],
+    ['every apiextensions resource', '[{ apiGroups: [apiextensions.k8s.io], resources: ["*"], verbs: [update] }]', 'rbac-cluster-crd-write'],
     ['PV create', '[{ apiGroups: [""], resources: [persistentvolumes], verbs: [create] }]', 'rbac-cluster-pv-create'],
     ['workload patch', '[{ apiGroups: [apps], resources: [daemonsets], verbs: [patch] }]', 'rbac-cluster-workload-create'],
     ['ephemeral containers', '[{ apiGroups: [""], resources: [pods/ephemeralcontainers], verbs: [patch] }]', 'rbac-cluster-workload-create'],
@@ -490,6 +498,22 @@ subjects: [{ kind: ServiceAccount, name: sa, namespace: oct-x }]`;
     const y = clusterRole('r', rules);
     expect(ids(y)).toContain(id);
     expect(lvl(y)).toBe('privileged');
+  });
+
+  it('rbac-cluster-crd-write: high, privileged, cluster-wide only; reading CRDs is not it', () => {
+    const write = clusterRole('r', '[{ apiGroups: [apiextensions.k8s.io], resources: [customresourcedefinitions], verbs: [patch] }]');
+    expect(deriveProfile(write).findings.find((f) => f.id === 'rbac-cluster-crd-write')).toEqual({
+      id: 'rbac-cluster-crd-write',
+      severity: 'high',
+      object: 'ClusterRole/r',
+      level: 'privileged',
+      message: "Can create, change or delete CustomResourceDefinitions (can redefine any API at runtime, the platform's and other tools' included).",
+    });
+    const read = clusterRole('r', '[{ apiGroups: [apiextensions.k8s.io], resources: [customresourcedefinitions], verbs: [get, list, watch] }]');
+    expect(ids(read)).not.toContain('rbac-cluster-crd-write');
+    expect(lvl(read)).toBe('cluster-read');
+    // Another group's "customresourcedefinitions" isn't the API server's.
+    expect(ids(clusterRole('r', '[{ apiGroups: [example.io], resources: [customresourcedefinitions], verbs: [patch] }]'))).not.toContain('rbac-cluster-crd-write');
   });
 
   it('shows new or changed bindings in the update diff', () => {

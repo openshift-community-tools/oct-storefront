@@ -140,6 +140,17 @@ describe('ownershipReport', () => {
     }
   });
 
+  it('leaves CustomResourceDefinitions to the CRD rule (crdOwnershipProblems), installed or not', () => {
+    for (const installed of [false, true]) {
+      const r = ownershipReport(
+        [lo('CustomResourceDefinition', 'widgets.example.io', undefined, ''), lo('CustomResourceDefinition', 'gadgets.example.io', undefined, 'oct-other')],
+        'oct-x',
+        installed,
+      );
+      expect(r).toEqual({ conflicts: [], unlabelled: [], foreignNamespaces: [] });
+    }
+  });
+
   it('objects that could not be read are not classified', () => {
     const r = ownershipReport([{ doc: obj('ClusterRole', 'r'), error: 'forbidden' }], 'oct-x', false);
     expect(r).toEqual({ conflicts: [], unlabelled: [], foreignNamespaces: [] });
@@ -305,7 +316,7 @@ webhooks:
     put('CustomResourceDefinition', 'widgets.example.io', undefined);
     let prep = await prepareInstall(tool(yaml), tool(yaml).spec.versions![0], '4.22', 'add');
     expect(prep.problems).toEqual([
-      "CustomResourceDefinition/widgets.example.io already exists and isn't labelled as this tool's. This tool's admission objects or conversion webhook would check resources it doesn't own, so it can't be installed here.",
+      "CustomResourceDefinition/widgets.example.io already exists and isn't labelled as this tool's. A tool never redefines a CustomResourceDefinition it didn't install: its schema applies to every client of that API, and the install would replace it. This tool's admission objects or conversion webhook would also check resources it doesn't own. Nothing on the cluster shows it is this tool's. If you installed this CRD yourself for this very tool (for example by hand, before adding the tool here), check that it really belongs to the tool, then label it (oc label crd widgets.example.io communitytools.io/extension=oct-x) and try again; otherwise the tool needs CRDs in an API group of its own.",
     ]);
     // Labelled for another tool: the ownership conflict says so once.
     put('CustomResourceDefinition', 'widgets.example.io', undefined, { metadata: { name: 'widgets.example.io', labels: { [EXTENSION_LABEL]: 'oct-other' } } });
@@ -315,6 +326,197 @@ webhooks:
     put('Namespace', 'oct-x', undefined, { metadata: { name: 'oct-x', labels: { [EXTENSION_LABEL]: 'oct-x' } } });
     prep = await prepareInstall(tool(yaml), tool(yaml).spec.versions![0], '4.22', 'update');
     expect(prep.problems).toEqual([]);
+  });
+
+  /** A tool `ns` with a CRD of its own, labelled part-of the tool as catalog bundles do. */
+  const crdYaml = (name = 'widgets.example.io', group = 'example.io', ns = 'oct-x') => `
+apiVersion: v1
+kind: Namespace
+metadata: { name: ${ns} }
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata: { name: ${name}, labels: { app.kubernetes.io/part-of: ${ns} } }
+spec: { group: ${group}, names: { kind: Widget, plural: ${name.split('.')[0]} }, scope: Namespaced, versions: [{ name: v1, served: true, storage: true }] }
+---
+apiVersion: console.openshift.io/v1
+kind: ConsolePlugin
+metadata: { name: ${ns} }
+`;
+  const REDEFINE =
+    "already exists and isn't labelled as this tool's. A tool never redefines a CustomResourceDefinition it didn't install: its schema applies to every client of that API, and the install would replace it.";
+
+  it('refuses a CRD in a reserved group, whatever the cluster has, and rates it privileged', async () => {
+    const yaml = crdYaml('routes.route.openshift.io', 'route.openshift.io');
+    const prep = await prepareInstall(tool(yaml), tool(yaml).spec.versions![0], '4.22', 'add');
+    expect(prep.problems).toEqual([
+      'CustomResourceDefinition/routes.route.openshift.io: API group "route.openshift.io" is reserved for Kubernetes, OpenShift, a platform operator or the storefront, and a tool never ships a CustomResourceDefinition in it: that would redefine an API someone else owns (give your CRDs a group of your own, such as <tool>.<your domain>).',
+    ]);
+    expect(prep.profile.findings).toContainEqual(expect.objectContaining({ id: 'crd-reserved-group', severity: 'high', object: 'CustomResourceDefinition/routes.route.openshift.io' }));
+    expect(prep.profile.level).toBe('privileged');
+  });
+
+  it.each(['community', 'external'] as const)(
+    "refuses an existing CRD that isn't labelled for the tool, installed or not (%s tool)",
+    async (source) => {
+      put('CustomResourceDefinition', 'widgets.example.io', undefined);
+      const yaml = crdYaml();
+      let prep = await prepareInstall(tool(yaml, source), tool(yaml).spec.versions![0], '4.22', 'add');
+      expect(prep.problems).toEqual([expect.stringContaining(`CustomResourceDefinition/widgets.example.io ${REDEFINE}`)]);
+      // No longer listed as "taken over": it isn't.
+      expect(prep.unlabelledExisting).toEqual([]);
+      expect(prep.adoptCrds).toEqual([]);
+      // Installed by hand (a record, the plugin, its namespace, a CRD part-of the tool): its other
+      // unlabelled objects are adopted quietly, the CRD isn't; the admin is told how to label it.
+      installedRecord();
+      put('Namespace', 'oct-x', undefined);
+      put('ConsolePlugin', 'oct-x', undefined);
+      put('CustomResourceDefinition', 'widgets.example.io', undefined, { metadata: { name: 'widgets.example.io', labels: { 'app.kubernetes.io/part-of': 'oct-x' } } });
+      prep = await prepareInstall(tool(yaml, source), tool(yaml).spec.versions![0], '4.22', 'update');
+      expect(prep.problems).toEqual([expect.stringContaining(`CustomResourceDefinition/widgets.example.io ${REDEFINE}`)]);
+      expect(prep.problems[0]).toContain('oc label crd widgets.example.io communitytools.io/extension=oct-x');
+      expect(prep.unlabelledExisting).toEqual([]);
+      expect(prep.adoptCrds).toEqual([]);
+    },
+  );
+
+  it("updates the tool's own labelled CRD without a word", async () => {
+    installedRecord();
+    put('Namespace', 'oct-x', undefined, { metadata: { name: 'oct-x', labels: { [EXTENSION_LABEL]: 'oct-x' } } });
+    put('CustomResourceDefinition', 'widgets.example.io', undefined, { metadata: { name: 'widgets.example.io', labels: { [EXTENSION_LABEL]: 'oct-x' } } });
+    const yaml = crdYaml();
+    const prep = await prepareInstall(tool(yaml, 'community'), tool(yaml).spec.versions![0], '4.22', 'update');
+    expect(prep.problems).toEqual([]);
+    expect(prep.unlabelledExisting).toEqual([]);
+    expect(prep.adoptCrds).toEqual([]);
+  });
+
+  describe('CRDs created before the storefront labelled its objects', () => {
+    const SOS = 'oct-shift-on-shift-virt';
+    const yaml = crdYaml('nestedclusters.octools.io', 'octools.io', SOS);
+    const sos = (source: 'community' | 'external' = 'community'): CommunityTool => {
+      const t = tool(yaml, source);
+      return { ...t, metadata: { name: SOS }, spec: { ...t.spec, consolePlugin: SOS } };
+    };
+    beforeEach(() => {
+      reviewNever();
+      put('Namespace', SOS, undefined);
+      put('CustomResourceDefinition', 'nestedclusters.octools.io', undefined, {
+        metadata: { name: 'nestedclusters.octools.io', labels: { 'app.kubernetes.io/part-of': SOS } },
+      });
+    });
+
+    it('are adopted by the installed catalog tool, on the review screen whatever the policy', async () => {
+      // A storefront before 1.6.0 installed it: its ConsolePlugin is there, unlabelled.
+      put('ConsolePlugin', SOS, undefined);
+      const prep = await prepareInstall(sos(), sos().spec.versions![0], '4.22', 'update');
+      expect(prep.problems).toEqual([]);
+      expect(prep.unlabelledExisting).toEqual([
+        {
+          object: 'CustomResourceDefinition/nestedclusters.octools.io',
+          updated: true,
+          note: "it carries app.kubernetes.io/part-of: oct-shift-on-shift-virt and no ownership label, as storefronts before 1.6.0 left the CRDs they created; it is labelled as the tool's from now on",
+        },
+      ]);
+      expect(prep.adoptCrds).toEqual(['nestedclusters.octools.io']);
+      expect(prep.decision.review).toBe(true);
+    });
+
+    it('are refused, with the label command, when the tool is not installed', async () => {
+      const prep = await prepareInstall(sos(), sos().spec.versions![0], '4.22', 'add');
+      expect(prep.problems).toEqual([
+        expect.stringContaining(`(oc label crd nestedclusters.octools.io communitytools.io/extension=${SOS}) and try again.`),
+      ]);
+      expect(prep.adoptCrds).toEqual([]);
+    });
+
+    it('are never adopted by an external tool of the same name', async () => {
+      put('ConfigMap', 'community-tools-cache', 'oct-storefront', { data: { 'installed.json': JSON.stringify({ [SOS]: { version: '0.1.0' } }) } });
+      const prep = await prepareInstall(sos('external'), sos().spec.versions![0], '4.22', 'update');
+      expect(prep.problems).toEqual([expect.stringContaining(`CustomResourceDefinition/nestedclusters.octools.io ${REDEFINE}`)]);
+      expect(prep.adoptCrds).toEqual([]);
+    });
+  });
+
+  describe('external tools (owner requirement: only the two intended refusals)', () => {
+    const CHRONOS = 'schedules.chronos.ocp.run';
+    /** An external tool named `name`, with `yaml` as its manifest (none: a plugin image only). */
+    const external = (name: string, yaml?: string): CommunityTool => ({
+      apiVersion: 'communitytools.io/v1alpha1',
+      kind: 'CommunityTool',
+      metadata: { name },
+      spec: {
+        displayName: name,
+        description: '',
+        category: 'management',
+        source: 'external',
+        consolePlugin: 'oct-chronos',
+        validatedOn: ['4.22'],
+        versions: [{ version: '1.0.0', openshift: ['4.22'], image: 'quay.io/example/oct-chronos:1.0.0-ocp4.22', ...(yaml ? { deployYAML: yaml } : {}) }],
+      },
+    });
+    const chronosYaml = crdYaml(CHRONOS, 'chronos.ocp.run', 'oct-chronos');
+    const crdReads = () => vi.mocked(k8sGet).mock.calls.filter(([o]) => (o as { model: { kind: string } }).model.kind === 'CustomResourceDefinition');
+    beforeEach(() => {
+      vi.mocked(k8sGet).mockClear();
+    });
+
+    it('a plugin-only external tool (generated manifests) reads no CRDs, and adds and updates as before', async () => {
+      const t = { ...external('oct-hello-external'), spec: { ...external('oct-hello-external').spec, consolePlugin: 'oct-hello-external' } };
+      let prep = await prepareInstall(t, t.spec.versions![0], '4.22', 'add');
+      expect(prep.yaml).toContain('kind: ConsolePlugin');
+      expect(prep.yaml).not.toContain('CustomResourceDefinition');
+      expect(prep.problems).toEqual([]);
+      expect(prep.unlabelledExisting).toEqual([]);
+      expect(prep.adoptCrds).toEqual([]);
+      // Its earlier install: the plugin labelled for it, so it counts as installed.
+      put('ConsolePlugin', 'oct-hello-external', undefined, { metadata: { name: 'oct-hello-external', labels: { [EXTENSION_LABEL]: 'oct-hello-external' } } });
+      put('Namespace', 'oct-hello-external', undefined, { metadata: { name: 'oct-hello-external', labels: { [EXTENSION_LABEL]: 'oct-hello-external' } } });
+      prep = await prepareInstall(t, t.spec.versions![0], '4.22', 'update');
+      expect(prep.problems).toEqual([]);
+      expect(prep.unlabelledExisting).toEqual([]);
+      expect(prep.adoptCrds).toEqual([]);
+      expect(crdReads()).toEqual([]);
+    });
+
+    it('an external tool with new CRDs of its own (chronos.ocp.run) can be installed', async () => {
+      const t = external('chronos', chronosYaml);
+      const prep = await prepareInstall(t, t.spec.versions![0], '4.22', 'add');
+      expect(prep.problems).toEqual([]);
+      expect(prep.adoptCrds).toEqual([]);
+      expect(crdReads()).toHaveLength(1);
+    });
+
+    it('it updates when its CRDs carry the label the storefront writes for its name, normalised ones included', async () => {
+      for (const [name, value] of [['chronos', 'chronos'], ['My Chronos!', 'My-Chronos']]) {
+        const t = external(name, chronosYaml);
+        put('ConsolePlugin', 'oct-chronos', undefined, { metadata: { name: 'oct-chronos', labels: { [EXTENSION_LABEL]: value } } });
+        put('CustomResourceDefinition', CHRONOS, undefined, { metadata: { name: CHRONOS, labels: { [EXTENSION_LABEL]: value } } });
+        const prep = await prepareInstall(t, t.spec.versions![0], '4.22', 'update');
+        expect(prep.problems, name).toEqual([]);
+        expect(prep.unlabelledExisting, name).toEqual([]);
+      }
+    });
+
+    it('a hand-installed, unlabelled CRD of an external tool is refused, with the label path for the admin', async () => {
+      const t = external('My Chronos!', chronosYaml);
+      put('CustomResourceDefinition', CHRONOS, undefined);
+      const prep = await prepareInstall(t, t.spec.versions![0], '4.22', 'add');
+      expect(prep.problems).toEqual([
+        `CustomResourceDefinition/${CHRONOS} already exists and isn't labelled as this tool's. A tool never redefines a CustomResourceDefinition it didn't install: its schema applies to every client of that API, and the install would replace it. Nothing on the cluster shows it is this tool's. If you installed this CRD yourself for this very tool (for example by hand, before adding the tool here), check that it really belongs to the tool, then label it (oc label crd ${CHRONOS} communitytools.io/extension=My-Chronos) and try again; otherwise the tool needs CRDs in an API group of its own.`,
+      ]);
+      expect(prep.adoptCrds).toEqual([]);
+    });
+
+    it('an external tool never gets the pre-label exception, installed and part-of or not', async () => {
+      const t = external('chronos', chronosYaml);
+      put('ConsolePlugin', 'oct-chronos', undefined, { metadata: { name: 'oct-chronos', labels: { [EXTENSION_LABEL]: 'chronos' } } });
+      put('CustomResourceDefinition', CHRONOS, undefined, { metadata: { name: CHRONOS, labels: { 'app.kubernetes.io/part-of': 'chronos' } } });
+      const prep = await prepareInstall(t, t.spec.versions![0], '4.22', 'update');
+      expect(prep.problems).toEqual([expect.stringContaining(`CustomResourceDefinition/${CHRONOS} ${REDEFINE}`)]);
+      expect(prep.unlabelledExisting).toEqual([]);
+      expect(prep.adoptCrds).toEqual([]);
+    });
   });
 
   it('forces the review screen when it takes over unlabelled objects, whatever the policy', async () => {

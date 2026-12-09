@@ -16,7 +16,7 @@ vi.mock('@openshift-console/dynamic-plugin-sdk', () => ({
 }));
 
 import { k8sCreate, k8sDelete, k8sGet, k8sPatch, k8sUpdate } from '@openshift-console/dynamic-plugin-sdk';
-import { APPLIED_RESOURCES_ANNOTATION, applyYaml, EXTENSION_LABEL, extensionLabelValue, missingNamespaces, splitYamlDocs, unsupportedKinds } from '../apply-yaml';
+import { APPLIED_RESOURCES_ANNOTATION, applyYaml, EXTENSION_LABEL, extensionLabelValue, generatePluginManifests, missingNamespaces, splitYamlDocs, unsupportedKinds } from '../apply-yaml';
 
 const GOOD = `
 apiVersion: v1
@@ -475,7 +475,7 @@ describe('admission objects (storefront 1.9.0)', () => {
       throw notFound();
     }) as never);
     await expect(applyYaml(admissionBundle(), { extensionId: 'oct-w' })).rejects.toThrow(
-      "CustomResourceDefinition/widgets.example.io already exists and isn't this tool's (no communitytools.io/extension label). This bundle's admission objects or conversion webhook would check resources the tool doesn't own. Nothing was applied.",
+      /^CustomResourceDefinition\/widgets\.example\.io already exists and isn't labelled as this tool's\. A tool never redefines .* This tool's admission objects or conversion webhook would also check resources it doesn't own\. .* Nothing was applied\.$/,
     );
     expect(created).toEqual([]);
     vi.mocked(k8sGet).mockImplementation((async ({ model }: { model: { kind: string } }) => {
@@ -489,7 +489,9 @@ describe('admission objects (storefront 1.9.0)', () => {
       if (model.kind === 'CustomResourceDefinition') throw Object.assign(new Error('forbidden'), { json: { code: 403 } });
       throw notFound();
     }) as never);
-    await expect(applyYaml(admissionBundle(), { extensionId: 'oct-w' })).rejects.toThrow(/Couldn't check that CustomResourceDefinition\/widgets\.example\.io, .*: forbidden\. Nothing was applied\./);
+    await expect(applyYaml(admissionBundle(), { extensionId: 'oct-w' })).rejects.toThrow(
+      "Couldn't read CustomResourceDefinition/widgets.example.io to check that it isn't another tool's or an operator's: forbidden. Nothing was applied.",
+    );
     expect(created).toEqual([]);
   });
 
@@ -507,6 +509,238 @@ describe('admission objects (storefront 1.9.0)', () => {
       /may check only its own CustomResourceDefinitions: ValidatingWebhookConfiguration\/oct-w: webhook a\.example\.io rules\[0\]: API group "" \(the core group: pods, Secrets, ConfigMaps\.\.\.\) is not the group of a CustomResourceDefinition in this bundle.*Nothing was applied\./,
     );
     expect(created).toEqual([]);
+  });
+});
+
+/** A tool `tool` with a CRD of its own (from 1.9.1: no reserved group; an existing one must be the tool's). */
+const crdBundle = (name = 'widgets.example.io', group = 'example.io', tool = 'oct-x') => `
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata: { name: ${name}, labels: { app.kubernetes.io/part-of: ${tool} } }
+spec:
+  group: ${group}
+  names: { kind: Widget, plural: ${name.split('.')[0]} }
+  scope: Namespaced
+  versions: [{ name: v2, served: true, storage: true, schema: { openAPIV3Schema: { type: object } } }]
+---
+apiVersion: v1
+kind: Namespace
+metadata: { name: ${tool} }
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: cm, namespace: ${tool} }
+`;
+
+describe('CustomResourceDefinitions: reserved groups and existing ones (from 1.9.1)', () => {
+  let live: Record<string, any>;
+  let updates: Record<string, any>;
+  let reads: string[];
+  const realCreate = vi.mocked(k8sCreate).getMockImplementation();
+  const clone = (o: unknown) => JSON.parse(JSON.stringify(o));
+  const notFound = () => Object.assign(new Error('not found'), { json: { code: 404 } });
+  const SOS = 'oct-shift-on-shift-virt';
+  /** A CRD on the cluster: another schema (a required field), with these labels and uid. */
+  const liveCrd = (labels: Record<string, string>, name = 'widgets.example.io', uid = `uid-${name}`) => ({
+    kind: 'CustomResourceDefinition',
+    metadata: { name, uid, resourceVersion: '5', labels },
+    spec: {
+      group: name.slice(name.indexOf('.') + 1),
+      names: { kind: 'Widget', plural: name.split('.')[0] },
+      scope: 'Namespaced',
+      versions: [{ name: 'v2', served: true, storage: true, schema: { openAPIV3Schema: { type: 'object', required: ['spec'] } } }],
+    },
+    status: { storedVersions: ['v2'] },
+  });
+  const crdReads = () => reads.filter((r) => r.startsWith('CustomResourceDefinition/'));
+
+  beforeEach(() => {
+    created.length = 0;
+    live = {};
+    updates = {};
+    reads = [];
+    vi.mocked(k8sCreate).mockImplementation((async (opts: { data: { kind: string; metadata: { name: string } } }) => {
+      const key = `${opts.data.kind}/${opts.data.metadata.name}`;
+      if (live[key]) throw Object.assign(new Error(`${key} already exists`), { json: { code: 409, reason: 'AlreadyExists' } });
+      return realCreate!(opts as never);
+    }) as never);
+    vi.mocked(k8sGet).mockImplementation((async ({ model, name }: { model: { kind: string }; name: string }) => {
+      const key = `${model.kind}/${name}`;
+      reads.push(key);
+      if (live[key]) return clone(live[key]);
+      if (model.kind === 'Namespace') return { metadata: { name } };
+      throw notFound();
+    }) as never);
+    vi.mocked(k8sUpdate).mockReset();
+    vi.mocked(k8sUpdate).mockImplementation((async ({ data }: { data: any }) => {
+      updates[`${data.kind}/${data.metadata.name}`] = clone(data);
+      return { ...data, metadata: { ...data.metadata, resourceVersion: `${data.metadata.resourceVersion || 0}-next` } };
+    }) as never);
+  });
+  afterEach(() => {
+    vi.mocked(k8sCreate).mockImplementation(realCreate as never);
+    vi.mocked(k8sGet).mockReset();
+    vi.mocked(k8sUpdate).mockReset();
+  });
+
+  it('refuses a CRD in a reserved group before reading or writing anything, whether or not anything checks it', async () => {
+    for (const labels of [undefined, { [EXTENSION_LABEL]: 'oct-x' }]) {
+      if (labels) live['CustomResourceDefinition/routes.route.openshift.io'] = { kind: 'CustomResourceDefinition', metadata: { name: 'routes.route.openshift.io', labels } };
+      await expect(applyYaml(crdBundle('routes.route.openshift.io', 'route.openshift.io'), { extensionId: 'oct-x' })).rejects.toThrow(
+        /^CustomResourceDefinition\/routes\.route\.openshift\.io: API group "route\.openshift\.io" is reserved for Kubernetes, OpenShift, a platform operator or the storefront, .*\. Nothing was applied\.$/,
+      );
+    }
+    expect(created).toEqual([]);
+    expect(reads).toEqual([]);
+    expect(vi.mocked(k8sUpdate)).not.toHaveBeenCalled();
+  });
+
+  it("refuses, before any write, to redefine an existing CRD that isn't labelled for the tool", async () => {
+    live['CustomResourceDefinition/widgets.example.io'] = liveCrd({});
+    await expect(applyYaml(crdBundle(), { extensionId: 'oct-x' })).rejects.toThrow(
+      "CustomResourceDefinition/widgets.example.io already exists and isn't labelled as this tool's. A tool never redefines a CustomResourceDefinition it didn't install: its schema applies to every client of that API, and the install would replace it. Nothing on the cluster shows it is this tool's. If you installed this CRD yourself for this very tool (for example by hand, before adding the tool here), check that it really belongs to the tool, then label it (oc label crd widgets.example.io communitytools.io/extension=oct-x) and try again; otherwise the tool needs CRDs in an API group of its own. Nothing was applied.",
+    );
+    live['CustomResourceDefinition/widgets.example.io'] = liveCrd({ [EXTENSION_LABEL]: 'oct-other' });
+    await expect(applyYaml(crdBundle(), { extensionId: 'oct-x' })).rejects.toThrow(
+      'CustomResourceDefinition/widgets.example.io already exists and belongs to another tool (communitytools.io/extension: oct-other). Installing this would take it over. Nothing was applied.',
+    );
+    expect(created).toEqual([]);
+    expect(updates).toEqual({});
+  });
+
+  it("still updates the tool's own labelled CRD: the bundle wins", async () => {
+    live['CustomResourceDefinition/widgets.example.io'] = liveCrd({ [EXTENSION_LABEL]: 'oct-x' });
+    const log = await applyYaml(crdBundle(), { extensionId: 'oct-x' });
+    expect(log).toContain('updated CustomResourceDefinition/widgets.example.io');
+    expect(updates['CustomResourceDefinition/widgets.example.io'].spec.versions[0].schema).toEqual({ openAPIV3Schema: { type: 'object' } });
+  });
+
+  it("adopts a CRD from before the label only when the review listed it, PRE_LABEL_CRDS names it for the tool and the cluster's copy is part-of the tool", async () => {
+    const bundle = crdBundle('nestedclusters.octools.io', 'octools.io', SOS);
+    const key = 'CustomResourceDefinition/nestedclusters.octools.io';
+    live[key] = liveCrd({ 'app.kubernetes.io/part-of': SOS }, 'nestedclusters.octools.io');
+    // Not listed: refused, with the label command (it says it is the tool's).
+    await expect(applyYaml(bundle, { extensionId: SOS })).rejects.toThrow(
+      /check that it really belongs to the tool, then label it \(oc label crd nestedclusters\.octools\.io communitytools\.io\/extension=oct-shift-on-shift-virt\) and try again\. Nothing was applied\.$/,
+    );
+    expect(updates).toEqual({});
+    // Listed: adopted, labelled, and converged to the bundle.
+    const log = await applyYaml(bundle, { extensionId: SOS, adoptCrds: ['nestedclusters.octools.io'] });
+    expect(log).toContain('updated CustomResourceDefinition/nestedclusters.octools.io');
+    expect(updates[key].metadata.labels[EXTENSION_LABEL]).toBe(SOS);
+    // Listed, but nothing on the cluster says it came from this tool.
+    updates = {};
+    live[key] = liveCrd({}, 'nestedclusters.octools.io');
+    await expect(applyYaml(bundle, { extensionId: SOS, adoptCrds: ['nestedclusters.octools.io'] })).rejects.toThrow(/isn't labelled as this tool's/);
+    expect(updates).toEqual({});
+  });
+
+  it('adopts nothing PRE_LABEL_CRDS does not name for the tool, whatever the caller passes', async () => {
+    // Another tool asking for its own part-of CRD, or for Shift-on-Shift's.
+    live['CustomResourceDefinition/widgets.example.io'] = liveCrd({ 'app.kubernetes.io/part-of': 'oct-x' });
+    await expect(applyYaml(crdBundle(), { extensionId: 'oct-x', adoptCrds: ['widgets.example.io'] })).rejects.toThrow(/isn't labelled as this tool's/);
+    live['CustomResourceDefinition/nestedclusters.octools.io'] = liveCrd({ 'app.kubernetes.io/part-of': 'oct-x' }, 'nestedclusters.octools.io');
+    await expect(
+      applyYaml(crdBundle('nestedclusters.octools.io', 'octools.io'), { extensionId: 'oct-x', adoptCrds: ['nestedclusters.octools.io'] }),
+    ).rejects.toThrow(/isn't labelled as this tool's/);
+    expect(updates).toEqual({});
+  });
+
+  it('refuses at write time an adopted CRD that was replaced, or relabelled, after the preflight read it', async () => {
+    const bundle = crdBundle('nestedclusters.octools.io', 'octools.io', SOS);
+    const key = 'CustomResourceDefinition/nestedclusters.octools.io';
+    for (const later of [
+      liveCrd({ 'app.kubernetes.io/part-of': SOS }, 'nestedclusters.octools.io', 'uid-someone-else'),
+      liveCrd({ 'app.kubernetes.io/part-of': 'oct-other' }, 'nestedclusters.octools.io'),
+    ]) {
+      let n = 0;
+      vi.mocked(k8sGet).mockImplementation((async ({ model, name }: { model: { kind: string }; name: string }) => {
+        if (model.kind === 'Namespace') return { metadata: { name } };
+        // The preflight reads the CRD from before the label; the write-time read finds another copy.
+        if (`${model.kind}/${name}` === key) return clone(n++ === 0 ? liveCrd({ 'app.kubernetes.io/part-of': SOS }, 'nestedclusters.octools.io') : later);
+        throw notFound();
+      }) as never);
+      live[key] = later;
+      await expect(applyYaml(bundle, { extensionId: SOS, adoptCrds: ['nestedclusters.octools.io'] })).rejects.toThrow(
+        'Updating the existing CustomResourceDefinition/nestedclusters.octools.io failed: it changed since the review read it (another object of that name, or other labels), so it was not adopted or changed; run the update again to review it. Nothing was created.',
+      );
+    }
+    expect(updates).toEqual({});
+  });
+
+  it('refuses at write time an unlabelled CRD created after the preflight read it', async () => {
+    let n = 0;
+    vi.mocked(k8sGet).mockImplementation((async ({ model, name }: { model: { kind: string }; name: string }) => {
+      const key = `${model.kind}/${name}`;
+      // The preflight finds nothing; by the create, someone else's CRD is there.
+      if (model.kind === 'CustomResourceDefinition' && n++ === 0) throw notFound();
+      if (live[key]) return clone(live[key]);
+      if (model.kind === 'Namespace') return { metadata: { name } };
+      throw notFound();
+    }) as never);
+    live['CustomResourceDefinition/widgets.example.io'] = liveCrd({});
+    await expect(applyYaml(crdBundle(), { extensionId: 'oct-x' })).rejects.toThrow(
+      "Updating the existing CustomResourceDefinition/widgets.example.io failed: it already exists and isn't this tool's (no communitytools.io/extension label), and a tool never redefines a CustomResourceDefinition it didn't install; it was not changed. Nothing was created.",
+    );
+    expect(updates).toEqual({});
+  });
+
+  it('reads no CRDs for a bundle without them', async () => {
+    await applyYaml(GOOD, { extensionId: 'oct-x' });
+    expect(created).toEqual(['Namespace/oct-x', 'ConfigMap/cm']);
+    expect(crdReads()).toEqual([]);
+  });
+
+  describe('external tools (owner requirement: only the two intended refusals)', () => {
+    const CHRONOS = 'schedules.chronos.ocp.run';
+    const chronos = (tool: string) => crdBundle(CHRONOS, 'chronos.ocp.run', tool);
+
+    it('a plugin-only external tool (generated manifests) reads no CRDs, installs and updates as before', async () => {
+      const yaml = generatePluginManifests({ consolePlugin: 'oct-hello-external', image: 'quay.io/example/oct-hello-external:1.0.0-ocp4.22', displayName: 'Hello external' });
+      const log = await applyYaml(yaml, { extensionId: 'oct-hello-external' });
+      expect(log).toEqual([
+        'created Namespace/oct-hello-external',
+        'created Service/oct-hello-external',
+        'created NetworkPolicy/oct-hello-external',
+        'created Deployment/oct-hello-external',
+        'created ConsolePlugin/oct-hello-external',
+      ]);
+      // The update: every object exists, labelled for the tool, and converges.
+      for (const d of splitYamlDocs(yaml)) live[`${d.kind}/${d.metadata!.name}`] = { ...clone(d), metadata: { ...d.metadata, labels: { [EXTENSION_LABEL]: 'oct-hello-external' } } };
+      const again = await applyYaml(yaml, { extensionId: 'oct-hello-external' });
+      expect(again.every((l) => /^(updated|exists) /.test(l))).toBe(true);
+      expect(crdReads()).toEqual([]);
+    });
+
+    it('an external tool with new CRDs of its own (chronos.ocp.run) installs, the CRD labelled for it', async () => {
+      const log = await applyYaml(chronos('chronos'), { extensionId: 'chronos' });
+      expect(log).toContain(`created CustomResourceDefinition/${CHRONOS}`);
+      expect(labels[`CustomResourceDefinition/${CHRONOS}`]?.[EXTENSION_LABEL]).toBe('chronos');
+    });
+
+    it('it updates when its CRDs carry the label the storefront writes for its name, normalised ones included', async () => {
+      for (const [name, value] of [['chronos', 'chronos'], ['My Chronos!', 'My-Chronos']]) {
+        expect(extensionLabelValue(name)).toBe(value);
+        live[`CustomResourceDefinition/${CHRONOS}`] = liveCrd({ [EXTENSION_LABEL]: value }, CHRONOS);
+        const log = await applyYaml(chronos('chronos'), { extensionId: name });
+        expect(log).toContain(`updated CustomResourceDefinition/${CHRONOS}`);
+      }
+    });
+
+    it('a hand-installed, unlabelled CRD of an external tool is refused with the label path for the admin', async () => {
+      live[`CustomResourceDefinition/${CHRONOS}`] = liveCrd({}, CHRONOS);
+      await expect(applyYaml(chronos('chronos'), { extensionId: 'My Chronos!' })).rejects.toThrow(
+        `CustomResourceDefinition/${CHRONOS} already exists and isn't labelled as this tool's. A tool never redefines a CustomResourceDefinition it didn't install: its schema applies to every client of that API, and the install would replace it. Nothing on the cluster shows it is this tool's. If you installed this CRD yourself for this very tool (for example by hand, before adding the tool here), check that it really belongs to the tool, then label it (oc label crd ${CHRONOS} communitytools.io/extension=My-Chronos) and try again; otherwise the tool needs CRDs in an API group of its own. Nothing was applied.`,
+      );
+      expect(created).toEqual([]);
+      expect(updates).toEqual({});
+    });
+
+    it('an external tool never gets the pre-label exception, even when it passes adoptCrds', async () => {
+      live[`CustomResourceDefinition/${CHRONOS}`] = liveCrd({ 'app.kubernetes.io/part-of': 'chronos' }, CHRONOS);
+      await expect(applyYaml(chronos('chronos'), { extensionId: 'chronos', adoptCrds: [CHRONOS] })).rejects.toThrow(/isn't labelled as this tool's/);
+      expect(updates).toEqual({});
+    });
   });
 });
 
@@ -1083,7 +1317,7 @@ spec: { resources: { requests: { storage: 1Gi } } }
     const v1alpha1 = { name: 'v1alpha1', served: true, storage: true, schema: { openAPIV3Schema: { type: 'object' } } };
     live['CustomResourceDefinition/things.example.io'] = {
       kind: 'CustomResourceDefinition',
-      metadata: { name: 'things.example.io', resourceVersion: '9' },
+      metadata: { name: 'things.example.io', resourceVersion: '9', labels: { [EXTENSION_LABEL]: 'oct-x' } },
       spec: { group: 'example.io', names: { kind: 'Thing', plural: 'things' }, scope: 'Namespaced', versions: [v1alpha1] },
       status: { storedVersions: ['v1alpha1'] },
     };
@@ -1098,7 +1332,7 @@ spec:
   scope: Namespaced
   versions:
     - { name: v1, served: true, storage: true, schema: { openAPIV3Schema: { type: object, x-kubernetes-preserve-unknown-fields: true } } }
-`);
+`, { extensionId: 'oct-x' });
     } finally {
       restore();
     }

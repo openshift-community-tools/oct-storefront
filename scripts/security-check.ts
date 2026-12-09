@@ -39,12 +39,15 @@
  *     binding) that checks more than the bundle's own CRDs, calls anything but a Service of
  *     the bundle in a namespace it creates, or has side effects (src/utils/admission.ts: the
  *     rule the apply engine enforces; module bundles get it through checkModuleBundle);
+ *   - a bundle with a CustomResourceDefinition in a reserved API group (*.k8s.io,
+ *     *.openshift.io...: src/utils/crd-rules.ts, which the apply engine enforces too; module
+ *     bundles get it through checkModuleBundle);
  *   - rows of one release that differ in deployURL, deploySHA256 or minStorefront;
  *   - a module-owned row whose tag names another commit, or shares its name with a branch;
  *     whose bytes don't match its deploySHA256; whose bundle breaks the module rules
  *     (checkModuleBundle: minStorefront 1.7.0, appliable kinds, images pinned by digest with
- *     their registry and no image triggers, no platform Namespace, AUTH_MODE preserved, not a
- *     --preview bundle) or
+ *     their registry and no image triggers, no platform Namespace, AUTH_MODE preserved, the
+ *     admission rule, no CRD in a reserved group, not a --preview bundle) or
  *     whose images don't resolve to the pinned digests (checkModuleImages: on each minor,
  *     the plugin storefront 1.7 runs is the row's image and the bundle's plugin build; for a
  *     tool with spec.upstream, the row's image is the bundle's pinned plugin reference);
@@ -68,6 +71,7 @@ import { loadAll } from 'js-yaml';
 import { readdirSync, readFileSync, writeFileSync, existsSync } from 'fs';
 import { join } from 'path';
 import { admissionProblems } from '../src/utils/admission';
+import { reservedCrdProblems } from '../src/utils/crd-rules';
 import { canonicalBundle } from '../src/utils/bundle-fingerprint';
 import { CommunityTool, compareSemver, STOREFRONT_VERSION, ToolVersion } from '../src/utils/catalog-types';
 import { KIND_SINCE } from '../src/utils/k8s-models';
@@ -317,11 +321,14 @@ if (update) {
 
 const baseline = loadBaseline();
 const hard: string[] = [...unparsable.map((u) => `${u}; the security profile can't be derived`), ...rowErrors];
-// The apply engine refuses admission objects beyond the bundle's own CRDs; module bundles
-// already got this rule from checkModuleBundle (rowErrors).
+// The apply engine refuses admission objects beyond the bundle's own CRDs, and CRDs in a
+// reserved group; module bundles already got these rules from checkModuleBundle (rowErrors).
 for (const id of Object.keys(bundleText).sort()) {
   if (moduleBundles.has(id)) continue;
-  for (const { label, text } of allTexts(id)) admissionProblems(parseBundle(text)).forEach((p) => hard.push(`${label}: ${p}`));
+  for (const { label, text } of allTexts(id)) {
+    const docs = parseBundle(text);
+    [...admissionProblems(docs), ...reservedCrdProblems(docs)].forEach((p) => hard.push(`${label}: ${p}`));
+  }
 }
 // The registry: each image lookup once per run.
 const resolve = memo(skopeoDigest);

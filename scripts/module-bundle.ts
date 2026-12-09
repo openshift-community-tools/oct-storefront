@@ -23,6 +23,7 @@ import { createHash } from 'crypto';
 import { existsSync, readFileSync } from 'fs';
 import { join } from 'path';
 import { admissionProblems } from '../src/utils/admission';
+import { reservedCrdProblems } from '../src/utils/crd-rules';
 import { bundlePluginImage, pluginContainerImage, semverFromImage } from '../src/utils/bundle-check';
 import { CommunityToolSpec, compareSemver, imageForRow, openshiftList, ToolVersion } from '../src/utils/catalog-types';
 import { KIND_MODELS, KIND_SINCE } from '../src/utils/k8s-models';
@@ -259,7 +260,8 @@ function namesRegistry(ref: string): boolean {
  * platform or storefront name (isProtectedNamespace); AUTH_MODE kept on
  * update (an env var listed in communitytools.io/preserve-env, not a ConfigMap key the
  * bundle resets); admission objects that check only the bundle's own CRDs, through its own
- * Services (admissionProblems, the rule the apply engine enforces). With `sources`, `text` is the module's deploy/ manifests joined, before
+ * Services (admissionProblems, the rule the apply engine enforces); no CRD in a reserved API
+ * group (reservedCrdProblems, enforced by the apply engine too). With `sources`, `text` is the module's deploy/ manifests joined, before
  * rendering (scripts/check-module.ts): images must then be registry/repo:tag, as the
  * render script wants them, instead of pinned.
  */
@@ -285,6 +287,7 @@ export function checkModuleBundle(text: string, minStorefront?: string, opts: { 
     else if (!namesRegistry(img.ref)) errors.push(`${img.workload}: image ${img.ref} doesn't name its registry (write quay.io/..., docker.io/...)`);
   }
   errors.push(...admissionProblems(docs));
+  errors.push(...reservedCrdProblems(docs));
   for (const d of docs.filter((x) => x.kind === 'Namespace' && isProtectedNamespace(String(x.metadata?.name || '')))) {
     errors.push(`Namespace ${d.metadata?.name} is the platform's or the storefront's: a module never creates or owns one (use its own namespace)`);
   }
