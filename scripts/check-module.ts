@@ -21,7 +21,10 @@
  *   - it breaks a module rule: a kind the storefront can't apply, an object in a
  *     namespace a cluster may lack (not created by the manifests; --allow-namespace for
  *     one every cluster that can use the tool has), AUTH_MODE not in preserve-env, an
- *     image that isn't registry/repo:tag, no plugin image .../<tool>:<semver>-ocp<minor>;
+ *     image that isn't registry/repo:tag, an admission object beyond the bundle's own CRDs,
+ *     no plugin image .../<tool>:<semver>-ocp<minor> (for a tool with spec.upstream, a
+ *     packaged upstream project: no container named plugin in the Deployment named after
+ *     spec.consolePlugin, whose image may be the upstream's own);
  *   - a Secret ships data.
  * Other new findings against the baseline are warnings (see newFindingsNote).
  * spec.security comes from this checkout's catalog/tools/<tool>.yaml, else from the
@@ -31,10 +34,11 @@
  * Tag mode (refs/tags/v<x.y.z>) does all that, and checks the release: the bundle (default
  * deploy/bundle.yaml) is committed and the checkout clean; the tag, if present, names HEAD;
  * the bundle is under 2 MiB, no --preview, pins every image by digest and passes the other module rules;
- * every pinned tag resolves to its digest anonymously (public, never moved), on both minors
- * the plugin tag resolves to the bundle's plugin digest, and the plugin is the tag's
- * version; and the bundle is byte for byte what scripts/render-module-bundle.sh renders
- * from its sources (no drift). It prints the bundle's sha256 and the catalog rows.
+ * every pinned tag resolves to its digest anonymously (public, never moved), on every minor
+ * the tool supports the plugin tag resolves to the bundle's plugin digest, and the plugin
+ * is the tag's version (not checked for spec.upstream: the rows name the pinned plugin
+ * image itself); and the bundle is byte for byte what scripts/render-module-bundle.sh
+ * renders from its sources (no drift). It prints the bundle's sha256 and the catalog rows.
  *
  * Writes a summary to $GITHUB_STEP_SUMMARY when set. Exit 1 on a failure, 2 on bad usage.
  *
@@ -42,7 +46,10 @@
  * deploy/bundle.yaml), --tag v<x.y.z>, --repo <name> (for the rows' deployURL; default:
  * the tool's spec.git repository, else --tool), --allow-namespace <ns> (repeatable),
  * --accept "<finding-id> <Kind>/<name>" (repeatable: a new high-severity finding the module
- * accepts, reported as a warning; never a declaration mismatch or a Secret with data).
+ * accepts, reported as a warning; never a declaration mismatch or a Secret with data),
+ * --minors "4.22" (the OpenShift minors the release serves, separated by spaces or commas;
+ * default: the catalog minors within the tool's spec.minOpenShift and spec.maxOpenShift,
+ * which is both for a tool that sets neither).
  */
 import { execFileSync, spawnSync } from 'child_process';
 import { createHash } from 'crypto';
@@ -51,15 +58,26 @@ import { loadAll } from 'js-yaml';
 import { tmpdir } from 'os';
 import { dirname, join, relative, resolve } from 'path';
 import { canonicalBundle } from '../src/utils/bundle-fingerprint';
-import { bundlePluginImage, semverFromImage } from '../src/utils/bundle-check';
+import { bundlePluginImage, pluginContainerImage, semverFromImage } from '../src/utils/bundle-check';
 import { compareSemver, CommunityTool } from '../src/utils/catalog-types';
 import { parseToolList } from '../src/utils/parse-tools';
 import { deriveProfile, findingKeys, isProtectedNamespace, parseBundle } from '../src/utils/security-profile';
 import { bindingsWithoutRules, declarationMismatches, nonResourceRules, undeclaredPrivileged, undeclaredRules } from '../src/utils/security-spec';
-import { checkModuleBundle, checkModuleImages, firstLine, MAX_BUNDLE_BYTES, memo, MODULE_MIN_STOREFRONT, Resolve, skopeoDigest, splitImage } from './module-bundle';
+import {
+  bundleMinStorefront,
+  CATALOG_MINORS,
+  checkModuleBundle,
+  checkModuleImages,
+  firstLine,
+  MAX_BUNDLE_BYTES,
+  memo,
+  Resolve,
+  skopeoDigest,
+  minorRangeProblem,
+  splitImage,
+  supportedMinors,
+} from './module-bundle';
 
-/** OCP_MINORS in validate-catalog.sh, MINORS in render-module-bundle.sh. */
-const MINORS = ['4.21', '4.22'];
 /** Namespaces every OpenShift cluster has (docs/extension-standard.md 3.4). */
 const ALWAYS_THERE = new Set(['default', 'kube-public', 'kube-system', 'openshift', 'openshift-config', 'openshift-config-managed']);
 const ORG_REPO = /^https:\/\/github\.com\/openshift-community-tools\/([A-Za-z0-9._-]+?)(?:\.git)?\/?$/;
@@ -76,6 +94,8 @@ export type Options = {
   allowNamespaces?: string[];
   /** High-severity finding keys (`<id> <Kind>/<name>`) to report as warnings instead (--accept). */
   accept?: string[];
+  /** The OpenShift minors the release serves (--minors); default: supportedMinors of the tool's catalog entry. */
+  minors?: string[];
   /** The storefront checkout: catalog, baseline, review file and render script (default: this one). */
   storefront?: string;
 };
@@ -86,6 +106,8 @@ export type Result = {
   mode: 'sources' | 'tag';
   sources: string[];
   declaration: string;
+  /** The OpenShift minors checked (tag mode) and the rows are for. */
+  minors: string[];
   level?: string;
   failures: Section[];
   warnings: Section[];
@@ -156,7 +178,7 @@ export function checkModule(opts: Options, deps: Deps = {}): Result {
   const warnings: Section[] = [];
   const notes: string[] = [];
   const fail = (title: string, items: string[], fix: string) => items.length && failures.push({ title, items, fix });
-  const result: Result = { mode, sources: [], declaration: 'none', failures, warnings, notes };
+  const result: Result = { mode, sources: [], declaration: 'none', minors: [], failures, warnings, notes };
 
   // ── The sources ──
   const bundleAbs = join(o.module, o.bundle);
@@ -204,10 +226,42 @@ export function checkModule(opts: Options, deps: Deps = {}): Result {
   // ── Module rules, before rendering ──
   const decl = findDeclaration(o);
   const plugin = decl.tool?.spec.consolePlugin || o.tool;
-  const rules = checkModuleBundle(joined, MODULE_MIN_STOREFRONT, { sources: true });
-  const pluginImage = bundlePluginImage(joined, plugin);
-  if (!pluginImage || !splitImage(pluginImage).repo.endsWith(`/${o.tool}`) || !/-ocp\d+\.\d+$/.test(splitImage(pluginImage).tag || '') || !semverFromImage(pluginImage)) {
-    rules.push(`no plugin image .../${o.tool}:<semver>-ocp<minor> in Deployment ${plugin} (container plugin)${pluginImage ? `: it has ${pluginImage}` : ''}`);
+  // A packaged upstream project runs the upstream's plugin image, found by its container.
+  const upstream = Boolean(decl.tool?.spec.upstream);
+  // The minors the release serves: --minors, else the tool's range within the catalog's.
+  // Explicit minors must be catalog minors within the tool's range too: rows for others fail the catalog.
+  const supported = supportedMinors(decl.tool?.spec);
+  const minors = o.minors?.length ? CATALOG_MINORS.filter((m) => o.minors!.includes(m)) : supported;
+  result.minors = minors;
+  const unknownMinors = (o.minors || []).filter((m) => !CATALOG_MINORS.includes(m));
+  const outside = minors.filter((m) => !supported.includes(m));
+  const rangeProblem = minorRangeProblem(decl.tool?.spec);
+  const range = `${decl.tool?.spec.minOpenShift || '-'}..${decl.tool?.spec.maxOpenShift || '-'}`;
+  fail(
+    'OpenShift minors',
+    rangeProblem
+      ? [`${o.tool}: ${rangeProblem}`]
+      : unknownMinors.length
+        ? [`${unknownMinors.join(', ')}: not an OpenShift minor the catalog supports (${CATALOG_MINORS.join(', ')})`]
+        : !supported.length
+          ? [`spec.minOpenShift and spec.maxOpenShift of ${o.tool} (${range}) leave none of the catalog's OpenShift minors (${CATALOG_MINORS.join(', ')})`]
+          : outside.length
+            ? [`${outside.join(', ')}: outside ${o.tool}'s spec.minOpenShift/maxOpenShift (${range}); its rows may list only ${supported.join(', ')}`]
+            : [],
+    "Name the minors the release serves with --minors (the workflow's minors input), within the tool's spec.minOpenShift/maxOpenShift and the catalog's minors.",
+  );
+  if (failures.length) return result;
+  // The rows will need the storefront release of the bundle's newest kind (bundleMinStorefront).
+  const rules = checkModuleBundle(joined, bundleMinStorefront(joined), { sources: true });
+  if (upstream) {
+    if (!pluginContainerImage(joined, plugin)) {
+      rules.push(`no plugin image: a packaged upstream project (spec.upstream) needs a Deployment ${plugin} (named after spec.consolePlugin) with a container named plugin`);
+    }
+  } else {
+    const pluginImage = bundlePluginImage(joined, plugin);
+    if (!pluginImage || !splitImage(pluginImage).repo.endsWith(`/${o.tool}`) || !/-ocp\d+\.\d+$/.test(splitImage(pluginImage).tag || '') || !semverFromImage(pluginImage)) {
+      rules.push(`no plugin image .../${o.tool}:<semver>-ocp<minor> in Deployment ${plugin} (container plugin)${pluginImage ? `: it has ${pluginImage}` : ''}`);
+    }
   }
   // Only a namespace that isn't the platform's or the storefront's can be the tool's own
   // (checkModuleBundle refuses shipping one of those), as deriveProfile judges it.
@@ -344,20 +398,26 @@ export function checkModule(opts: Options, deps: Deps = {}): Result {
     if (at && at !== head) release.push(`tag ${tag} names ${at}, but the checkout is at ${head}`);
   }
   if (statSync(bundleAbs).size > MAX_BUNDLE_BYTES) release.push(`${o.bundle} is larger than 2 MiB; catalog-service won't fetch it`);
-  release.push(...checkModuleBundle(bundleText, MODULE_MIN_STOREFRONT));
-  const bundlePlugin = bundlePluginImage(bundleText, plugin);
-  if (semverFromImage(bundlePlugin) !== version) release.push(`the bundle's plugin image ${bundlePlugin || '(none)'} is not version ${version} (the tag)`);
+  release.push(...checkModuleBundle(bundleText, bundleMinStorefront(bundleText)));
+  const bundlePlugin = upstream ? pluginContainerImage(bundleText, plugin) : bundlePluginImage(bundleText, plugin);
+  // A packaged upstream project's plugin carries the upstream's tag; the tag's version is the packaging release.
+  if (!upstream && semverFromImage(bundlePlugin) !== version) release.push(`the bundle's plugin image ${bundlePlugin || '(none)'} is not version ${version} (the tag)`);
   fail('Release bundle', release, releaseFix(`${o.bundle} must be the rendered, committed bundle of ${tag}.`));
 
-  // Public, pinned and never moved; on both minors the plugin the row names is the bundle's.
+  // Public, pinned and never moved; on every minor the release serves, the plugin the row names is the bundle's.
   const lookup = memo(deps.resolve || skopeoDigest);
   const registry: string[] = [];
   const { repo: pluginRepo } = splitImage(bundlePlugin);
-  for (const minor of MINORS) {
-    const r = checkModuleImages(bundleText, plugin, { version, openshift: [minor], image: `${pluginRepo}:${version}-ocp${minor}` }, lookup);
+  const rowImage = (minor: string) => (upstream ? bundlePlugin : `${pluginRepo}:${version}-ocp${minor}`);
+  for (const minor of minors) {
+    const r = checkModuleImages(bundleText, plugin, { version, openshift: [minor], image: rowImage(minor) }, lookup, { upstream });
     registry.push(...r.errors, ...r.unchecked);
   }
-  fail('Images', [...new Set(registry)].filter((e) => !e.startsWith("the bundle's plugin image ")), releaseFix('Every image must be public, pinned by digest, and the same build on both minors.'));
+  fail(
+    'Images',
+    [...new Set(registry)].filter((e) => !e.startsWith("the bundle's plugin image ")),
+    releaseFix('Every image must be public, pinned by digest, and the same build on every minor the release serves.'),
+  );
 
   // No drift: the bundle is what its sources render to. --preview renders without the
   // release checks done above (and writes elsewhere); its header differs only in its start.
@@ -366,7 +426,22 @@ export function checkModule(opts: Options, deps: Deps = {}): Result {
     const out = join(work, 'bundle.yaml');
     const r = spawnSync(
       'bash',
-      [join(o.storefront, 'scripts', 'render-module-bundle.sh'), '--preview', '--tool', o.tool, '--version', version, '--repo', repoName(o, decl.tool), '--out', out, ...sources],
+      [
+        join(o.storefront, 'scripts', 'render-module-bundle.sh'),
+        '--preview',
+        '--tool',
+        o.tool,
+        '--version',
+        version,
+        '--repo',
+        repoName(o, decl.tool),
+        '--minors',
+        minors.join(' '),
+        ...(upstream ? ['--upstream', '--plugin', plugin] : []),
+        '--out',
+        out,
+        ...sources,
+      ],
       { cwd: o.module, encoding: 'utf8', env: deps.env || process.env },
     );
     if (r.status !== 0 || !existsSync(out)) {
@@ -394,10 +469,10 @@ export function checkModule(opts: Options, deps: Deps = {}): Result {
   const commit = tryGit(o.module, 'rev-parse', 'HEAD');
   if (!failures.length && commit) {
     const url = `https://raw.githubusercontent.com/openshift-community-tools/${repoName(o, decl.tool)}/${commit}/${o.bundle}`;
-    result.rows = MINORS.map(
+    result.rows = minors.map(
       (m) =>
-        `    - version: "${version}"\n      channel: stable\n      openshift: ["${m}"]\n      image: ${pluginRepo}:${version}-ocp${m}\n` +
-        `      gitRef: ${tag}\n      deployURL: ${url}\n      deploySHA256: "${result.sha256}"\n      minStorefront: "${MODULE_MIN_STOREFRONT}"\n`,
+        `    - version: "${version}"\n      channel: stable\n      openshift: ["${m}"]\n      image: ${rowImage(m)}\n` +
+        `      gitRef: ${tag}\n      deployURL: ${url}\n      deploySHA256: "${result.sha256}"\n      minStorefront: "${bundleMinStorefront(bundleText)}"\n`,
     ).join('');
   }
   return result;
@@ -410,6 +485,7 @@ function repoName(o: Options, tool?: CommunityTool): string {
 export function formatText(r: Result, o: Options): string {
   const out: string[] = [`Module check (${r.mode} mode): ${o.tool}${o.tag ? ` ${o.tag}` : ''}`, `  sources:     ${r.sources.join(', ') || '(none)'}`];
   out.push(`  declaration: ${r.declaration}`);
+  if (r.minors.length) out.push(`  minors:      OpenShift ${r.minors.join(', ')}`);
   if (r.level) out.push(`  derived:     level ${r.level}`);
   const section = (mark: string) => (s: Section) => {
     out.push('', `${s.title}:`, ...s.items.map((i) => `  ${mark} ${i}`), `  -> ${s.fix}`);
@@ -426,6 +502,7 @@ export function formatText(r: Result, o: Options): string {
 export function formatSummary(r: Result, o: Options): string {
   const out = [`### Module bundle: ${o.tool} (${r.mode} mode${o.tag ? `, ${o.tag}` : ''}): ${r.failures.length ? 'failed' : 'passed'}`, ''];
   out.push(`Sources: ${r.sources.map((s) => `\`${s}\``).join(', ') || '(none)'}  `, `Declaration: ${r.declaration}  `);
+  if (r.minors.length) out.push(`OpenShift minors: ${r.minors.join(', ')}  `);
   if (r.level) out.push(`Derived level: \`${r.level}\``);
   for (const [mark, list] of [['Failed', r.failures], ['Warning', r.warnings]] as const) {
     for (const s of list) out.push('', `**${mark}: ${s.title}**`, '', ...s.items.map((i) => `- ${i}`), '', s.fix);
@@ -437,7 +514,7 @@ export function formatSummary(r: Result, o: Options): string {
 }
 
 function main(argv: string[]): number {
-  const o: Options = { tool: '', module: '', sources: [], allowNamespaces: [], accept: [] };
+  const o: Options = { tool: '', module: '', sources: [], allowNamespaces: [], accept: [], minors: [] };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const value = () => {
@@ -451,6 +528,7 @@ function main(argv: string[]): number {
     else if (a === '--repo') o.repo = value();
     else if (a === '--allow-namespace') o.allowNamespaces!.push(value());
     else if (a === '--accept') o.accept!.push(value());
+    else if (a === '--minors') o.minors!.push(...value().split(/[\s,]+/).filter(Boolean));
     else if (a === '--storefront') o.storefront = resolve(value()); // tests: another catalog and baseline
     else if (a === '-h' || a === '--help') {
       console.log(readFileSync(__filename, 'utf8').split('*/')[0].replace(/^\/\*\*\n?/, '').replace(/^ \* ?/gm, ''));

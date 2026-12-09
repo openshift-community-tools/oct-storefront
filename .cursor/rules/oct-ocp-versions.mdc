@@ -9,4 +9,4 @@ Keep a **git line per OpenShift minor** when PF or APIs diverge. `main` = newest
 
 Catalog `versions[].openshift` lists which minors that **semver** supports. Never default a 4.21 image onto 4.22 if a 4.22-capable row exists.
 
-Image tags are always `<semver>-ocp<major.minor>` (e.g. `1.1.0-ocp4.22`). **Always publish both** `<semver>-ocp4.21` and `<semver>-ocp4.22` (same digest if bits match). Catalog `versions[]` lists both minors when those tags exist. Semver, Add/Update/pin, and tagging: **`oct-semver.mdc`**.
+Image tags are always `<semver>-ocp<major.minor>` (e.g. `1.1.0-ocp4.22`). **Always publish both** `<semver>-ocp4.21` and `<semver>-ocp4.22` (same digest if bits match). Catalog `versions[]` lists both minors when those tags exist. A tool that supports only some minors (for example a plugin built against a newer console SDK) sets `spec.minOpenShift`/`spec.maxOpenShift` in its catalog entry instead: then only those minors' tags and rows (`render-module-bundle.sh --minors`); CI refuses rows outside the range. Semver, Add/Update/pin, and tagging: **`oct-semver.mdc`**.

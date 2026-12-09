@@ -213,5 +213,11 @@
   "{{version}} available; this storefront can't install it": "{{version}} available; this storefront can't install it",
   "Loading catalog…": "Loading catalog…",
   "Latest {{version}}": "Latest {{version}}",
-  "Add installs {{version}}": "Add installs {{version}}"
+  "Add installs {{version}}": "Add installs {{version}}",
+  "by {{author}}": "by {{author}}",
+  "Report an issue": "Report an issue",
+  "The API server asks these before it accepts a change to the resources they name. A tool may only check its own resources (its CustomResourceDefinitions). They are cluster-wide, so Remove leaves them; they are labelled communitytools.io/extension={{id}}.": "The API server asks these before it accepts a change to the resources they name. A tool may only check its own resources (its CustomResourceDefinitions). They are cluster-wide, so Remove leaves them; they are labelled communitytools.io/extension={{id}}.",
+  "Packaged from an upstream project by {{author}}:": "Packaged from an upstream project by {{author}}:",
+  "Admission checks": "Admission checks",
+  "The pasted YAML says this is packaged from an upstream project by {{author}} (not verified):": "The pasted YAML says this is packaged from an upstream project by {{author}} (not verified):"
 }

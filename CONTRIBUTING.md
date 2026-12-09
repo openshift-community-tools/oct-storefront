@@ -55,7 +55,11 @@ The guide is [docs/extension-standard.md](docs/extension-standard.md); its
   tag only once the repository is in the organization.
 - Open the catalog pull request from your fork of this repository.
 - **Images are public**, tagged `<semver>-ocp4.21` and `<semver>-ocp4.22` on one
-  build. Community Add has no pull secret.
+  build (a tool that supports only some OpenShift minors sets `spec.minOpenShift` or
+  `spec.maxOpenShift` and publishes those). Community Add has no pull secret.
+- A project whose code stays in its author's repository can be offered as a
+  **packaged upstream project**: a packaging repository in the organization releases it,
+  and its catalog entry names the upstream with `spec.upstream` (the guide's section 2).
 - The catalog pull request changes your tool's file, `catalog/tools/oct-<name>.yaml`
   (rows printed by `scripts/render-module-bundle.sh` for a tool with a bundle), and
   the regenerated `catalog/community.yaml` (`python3 scripts/gen-catalog.py`; never

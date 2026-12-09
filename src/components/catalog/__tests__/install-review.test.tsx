@@ -19,7 +19,7 @@ vi.mock('@patternfly/react-core', () => {
   );
 });
 
-import { UnlabelledExisting } from '../InstallReviewModal';
+import { AdmissionChecks, UnlabelledExisting, UpstreamSource } from '../InstallReviewModal';
 
 describe('existing objects on the review screen', () => {
   const objects = [
@@ -40,5 +40,23 @@ describe('existing objects on the review screen', () => {
     expect(html).toContain('would be updated to match this bundle');
     expect(html).toContain('would be used as it is');
     expect(html).not.toContain('will be updated');
+  });
+});
+
+describe('admission objects and packaged upstream projects on the review screen', () => {
+  it('lists the admission objects, says they check only the tool\'s own resources and stay after Remove', () => {
+    const html = renderToStaticMarkup(<AdmissionChecks lines={['ValidatingWebhookConfiguration/oct-w: checks requests for widgets.example.io']} toolId="oct-w" />);
+    expect(html).toContain('<li>ValidatingWebhookConfiguration/oct-w: checks requests for widgets.example.io</li>');
+    expect(html).toContain('A tool may only check its own resources');
+    expect(html).toContain('Remove leaves them');
+  });
+
+  it('names the upstream repository, linked only when it is https', () => {
+    const up = { git: 'https://github.com/upstream-org/project', author: 'Jane Doe', issues: 'https://github.com/upstream-org/project/issues' };
+    expect(renderToStaticMarkup(<UpstreamSource upstream={up} />)).toContain(`<a href="${up.git}" target="_blank" rel="noopener noreferrer">${up.git}</a>`);
+    expect(renderToStaticMarkup(<UpstreamSource upstream={{ ...up, git: 'javascript:x' }} />)).not.toContain('<a');
+    // An external tool's claim is only what its pasted YAML says.
+    expect(renderToStaticMarkup(<UpstreamSource upstream={up} unverified />)).toContain('(not verified)');
+    expect(renderToStaticMarkup(<UpstreamSource upstream={up} />)).not.toContain('not verified');
   });
 });

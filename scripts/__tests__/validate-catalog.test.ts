@@ -195,7 +195,7 @@ ${text}`);
     const quoted = run(dir);
     expect(quoted.code).toBe(0);
     expect(quoted.out).toBe(plain.out);
-    expect(quoted.out).toContain('All (tool, version) pairs have both OCP minor rows');
+    expect(quoted.out).toContain('Every (tool, version) has a row for each OpenShift minor it supports');
     expect(existsSync(join(dir, 'PWNED'))).toBe(false);
   });
 
@@ -311,5 +311,94 @@ ${text}`);
     const r = run(fixture((c) => c.replace(`gitRef: v1.6.2\n      deployURL: ${SF_RAW}v1.6.2/`, `gitRef: v1.6.2\n      deployURL: ${SF_RAW}v1.6.3/`)));
     expect(r.out).toMatch(/deployURL is not .*: 1\.6\.2 $/m);
     expect(r.code).toBe(1);
+  });
+
+  // ── Tools that support only some OpenShift minors (spec.minOpenShift / maxOpenShift) ──
+
+  /** A plugin-only tool with rows for `minors`, and the spec-level range given. */
+  const rangedTool = (range: string, minors: string[], image = (m: string) => `quay.io/example/oct-range:1.0.0-ocp${m}`) => `
+---
+apiVersion: communitytools.io/v1alpha1
+kind: CommunityTool
+metadata:
+  name: oct-range
+spec:
+  displayName: Range
+  category: management
+${range}  versions:
+${minors.map((m) => `    - version: "1.0.0"\n      channel: stable\n      openshift: ["${m}"]\n      image: ${image(m)}\n`).join('')}`;
+
+  it('requires rows only for the catalog minors within spec.minOpenShift/maxOpenShift', () => {
+    expect(run(fixture((c) => c + rangedTool('  minOpenShift: "4.22"\n', ['4.22']))).code).toBe(0);
+    expect(run(fixture((c) => c + rangedTool('  maxOpenShift: "4.21"\n', ['4.21']))).code).toBe(0);
+    // Without a range (or with one covering both), both minors as before.
+    const both = run(fixture((c) => c + rangedTool('  minOpenShift: "4.21"\n', ['4.22'])));
+    expect(both.out).toContain('ERROR: oct-range v1.0.0 has no openshift 4.21 row');
+    expect(both.code).toBe(1);
+    expect(run(fixture((c) => c + rangedTool('', ['4.22']))).out).toContain('ERROR: oct-range v1.0.0 has no openshift 4.21 row');
+  });
+
+  it('fails a row outside the range, a range that leaves no catalog minor, and a range that is not a minor', () => {
+    let r = run(fixture((c) => c + rangedTool('  minOpenShift: "4.22"\n', ['4.21', '4.22'])));
+    expect(r.out).toContain("ERROR: oct-range v1.0.0 has an openshift 4.21 row, outside the tool's spec.minOpenShift/maxOpenShift (4.22..-)");
+    expect(r.code).toBe(1);
+    r = run(fixture((c) => c + rangedTool('  minOpenShift: "4.23"\n', ['4.22'])));
+    expect(r.out).toContain("ERROR: oct-range: spec.minOpenShift/maxOpenShift (4.23..-) leaves none of the catalog's OpenShift minors (4.21, 4.22)");
+    r = run(fixture((c) => c + rangedTool('  minOpenShift: "latest"\n', ['4.22'])));
+    expect(r.out).toContain('ERROR: oct-range: spec.minOpenShift/maxOpenShift (latest..-) is not <major>.<minor>');
+    expect(r.code).toBe(1);
+  });
+
+  // ── Packaged upstream projects (spec.upstream) ──
+
+  const D = 'a'.repeat(64);
+  const MODULE = `      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-range/${'c'.repeat(40)}/deploy/bundle.yaml\n      deploySHA256: "${'b'.repeat(64)}"\n      minStorefront: "1.7.0"\n`;
+  const upstreamTool = (upstream: string, image = `quay.io/upstream-org/console-plugin:v0.3.0@sha256:${D}`, rowExtra = MODULE) =>
+    rangedTool(`  minOpenShift: "4.22"\n${upstream}`, ['4.22'], () => image).replace(/(image: .*\n)$/, `$1${rowExtra}`);
+  const UPSTREAM = '  upstream:\n    git: https://github.com/upstream-org/project\n    author: Jane Doe\n    issues: https://github.com/upstream-org/project/issues\n';
+
+  it('accepts a packaged upstream project: the row names the upstream plugin pinned by digest, without -ocp<minor>', () => {
+    const r = run(fixture((c) => c + upstreamTool(UPSTREAM)));
+    expect(r.out).toContain('OK:    oct-range: packaged upstream project, by Jane Doe (https://github.com/upstream-org/project)');
+    expect(r.code).toBe(0);
+  });
+
+  it("fails an upstream row whose image isn't pinned, or that isn't module-owned", () => {
+    let r = run(fixture((c) => c + upstreamTool(UPSTREAM, 'quay.io/upstream-org/console-plugin:v0.3.0')));
+    expect(r.out).toContain(
+      "ERROR: oct-range v1.0.0 image=quay.io/upstream-org/console-plugin:v0.3.0: a packaged upstream project's row names the plugin pinned as registry/repo:tag@sha256:<digest>",
+    );
+    expect(r.code).toBe(1);
+    r = run(fixture((c) => c + upstreamTool(UPSTREAM, undefined, '')));
+    expect(r.out).toContain('ERROR: oct-range v1.0.0: a packaged upstream project (spec.upstream) releases module-owned bundles: set deployURL and deploySHA256');
+    expect(r.code).toBe(1);
+  });
+
+  it('keeps the -ocp<minor> rule for tools without spec.upstream', () => {
+    const r = run(fixture((c) => c + upstreamTool('')));
+    expect(r.out).toContain(`ERROR: oct-range v1.0.0 ocp=4.22 image=quay.io/upstream-org/console-plugin:v0.3.0@sha256:${D} should end with -ocp4.22`);
+    expect(r.code).toBe(1);
+  });
+
+  it('validates spec.upstream: https URLs, a non-empty author, no other keys', () => {
+    const bad = '  upstream:\n    git: http://github.com/upstream-org/project\n    author: " "\n    issues: javascript:alert(1)\n    homepage: https://example.com\n';
+    const r = run(fixture((c) => c + upstreamTool(bad)));
+    expect(r.out).toContain('ERROR: oct-range: spec.upstream has unknown keys: homepage (only git, author, issues)');
+    expect(r.out).toContain("ERROR: oct-range: spec.upstream.git must be an https URL (got 'http://github.com/upstream-org/project')");
+    expect(r.out).toContain("ERROR: oct-range: spec.upstream.issues must be an https URL (got 'javascript:alert(1)')");
+    expect(r.out).toContain("ERROR: oct-range: spec.upstream.author must be a non-empty name of at most 100 characters, without control or invisible formatting characters (got ' ')");
+    expect(r.code).toBe(1);
+  });
+
+  it('refuses an author with bidi controls or invisible characters, and counts code points like the storefront', () => {
+    const author = (a: string) => `  upstream:\n    git: https://github.com/upstream-org/project\n    author: "${a}"\n    issues: https://github.com/upstream-org/project/issues\n`;
+    for (const bad of ['Jane \\u202eeoD', 'Ja\\u200bne', 'Jane\\u2066Doe']) {
+      const r = run(fixture((c) => c + upstreamTool(author(bad))));
+      expect(r.out).toContain('ERROR: oct-range: spec.upstream.author must be a non-empty name of at most 100 characters, without control or invisible formatting characters');
+      expect(r.code).toBe(1);
+    }
+    // 100 characters outside the BMP is 100, not 200.
+    expect(run(fixture((c) => c + upstreamTool(author('\\U0001F600'.repeat(100))))).code).toBe(0);
+    expect(run(fixture((c) => c + upstreamTool(author('\\U0001F600'.repeat(101))))).code).toBe(1);
   });
 });

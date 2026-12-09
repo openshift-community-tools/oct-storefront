@@ -7,7 +7,9 @@ import {
   downloadCount,
   ratingAverage,
   openshiftMinors,
+  UpstreamProject,
 } from '../../utils/catalog-types';
+import { isHttpsUrl } from '../../utils/parse-tools';
 import { resolveTileIcon } from '../../utils/tile-icons';
 import { LEVEL_COLOR } from './InstallReviewModal';
 import './catalog.css';
@@ -27,6 +29,28 @@ const Star: FC<{ filled: boolean; onClick?: () => void; disabled?: boolean }> = 
     ★
   </button>
 );
+
+/**
+ * A packaged upstream project's author and where to report bugs (spec.upstream). The
+ * issues link opens in a new tab, and only for an https URL (the parser already drops
+ * anything else).
+ */
+export const UpstreamCredit: FC<{ upstream: UpstreamProject }> = ({ upstream }) => {
+  const { t } = useTranslation('plugin__oct-storefront');
+  return (
+    <p className="ct-tile__meta">
+      <span title={upstream.git}>{t('by {{author}}', { author: upstream.author })}</span>
+      {isHttpsUrl(upstream.issues) ? (
+        <>
+          {' · '}
+          <a href={upstream.issues} target="_blank" rel="noopener noreferrer">
+            {t('Report an issue')}
+          </a>
+        </>
+      ) : null}
+    </p>
+  );
+};
 
 export const ExtensionTile: FC<{
   item: CatalogItem;
@@ -94,6 +118,8 @@ export const ExtensionTile: FC<{
         ) : null}
       </LabelGroup>
       <p className="ct-tile__desc">{tool.spec.description}</p>
+      {/* Only for catalog tools: anyone can write spec.upstream into a pasted external tool. */}
+      {tool.spec.source === 'community' && tool.spec.upstream ? <UpstreamCredit upstream={tool.spec.upstream} /> : null}
       <p className="ct-tile__meta">{t('Validated on OpenShift {{versions}}', { versions })}</p>
       {item.installedVersion ? (
         <p className="ct-tile__meta">{t('Installed {{version}}', { version: item.installedVersion })}</p>

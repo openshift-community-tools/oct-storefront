@@ -17,6 +17,8 @@ import {
   Title,
 } from '@patternfly/react-core';
 import { PreparedInstall } from '../../utils/catalog-actions';
+import { UpstreamProject } from '../../utils/catalog-types';
+import { isHttpsUrl } from '../../utils/parse-tools';
 import { buildReview, ReviewRule } from '../../utils/review-model';
 import { SecurityLevel } from '../../utils/security-profile';
 import './catalog.css';
@@ -54,6 +56,52 @@ const Rules: FC<{ rules: ReviewRule[] }> = ({ rules }) => {
         </ListItem>
       ))}
     </List>
+  );
+};
+
+/**
+ * The admission objects a bundle ships (webhook configurations, policies and bindings),
+ * with what each checks. They check only the tool's own resources (admission.ts), and as
+ * cluster-scoped objects they stay after Remove, labelled for the tool.
+ */
+export const AdmissionChecks: FC<{ lines: string[]; toolId: string }> = ({ lines, toolId }) => {
+  const { t } = useTranslation(I18N);
+  return (
+    <>
+      <p className="ct-review-muted">
+        {t(
+          'The API server asks these before it accepts a change to the resources they name. A tool may only check its own resources (its CustomResourceDefinitions). They are cluster-wide, so Remove leaves them; they are labelled communitytools.io/extension={{id}}.',
+          { id: toolId },
+        )}
+      </p>
+      <List isPlain className="ct-review-list">
+        {lines.map((l) => (
+          <ListItem key={l}>{l}</ListItem>
+        ))}
+      </List>
+    </>
+  );
+};
+
+/**
+ * A packaged upstream project: where the code comes from and who wrote it (links only to
+ * https URLs). For an external tool it is only what the pasted YAML says (`unverified`).
+ */
+export const UpstreamSource: FC<{ upstream: UpstreamProject; unverified?: boolean }> = ({ upstream, unverified }) => {
+  const { t } = useTranslation(I18N);
+  return (
+    <p className="ct-review-muted">
+      {unverified
+        ? t('The pasted YAML says this is packaged from an upstream project by {{author}} (not verified):', { author: upstream.author })
+        : t('Packaged from an upstream project by {{author}}:', { author: upstream.author })}{' '}
+      {isHttpsUrl(upstream.git) ? (
+        <a href={upstream.git} target="_blank" rel="noopener noreferrer">
+          {upstream.git}
+        </a>
+      ) : (
+        <code>{upstream.git}</code>
+      )}
+    </p>
   );
 };
 
@@ -200,6 +248,7 @@ export const InstallReviewModal: FC<{
             </LabelGroup>
             <p className="ct-review-muted">{m.levelText}</p>
             {m.summary ? <p>{m.summary}</p> : null}
+            {tool.spec.upstream ? <UpstreamSource upstream={tool.spec.upstream} unverified={tool.spec.source !== 'community'} /> : null}
             {m.manifest ? (
               <p className="ct-review-muted">
                 {t('Manifest:')} <code>{m.manifest.url}</code>,{' '}
@@ -291,6 +340,11 @@ export const InstallReviewModal: FC<{
                   <ListItem key={n}>{n}</ListItem>
                 ))}
               </List>
+            </Section>
+          ) : null}
+          {m.admission.length ? (
+            <Section title={t('Admission checks')}>
+              <AdmissionChecks lines={m.admission} toolId={tool.metadata.name} />
             </Section>
           ) : null}
           {m.images.length ? (

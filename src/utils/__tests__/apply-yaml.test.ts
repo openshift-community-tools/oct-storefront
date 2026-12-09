@@ -1,3 +1,4 @@
+import { dump } from 'js-yaml';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const created: string[] = [];
@@ -399,6 +400,112 @@ spec: { plugins: [oct-x] }
 `;
     expect(unsupportedKinds(splitYamlDocs(bundle))).toEqual(['Console (cluster)']);
     await expect(applyYaml(bundle)).rejects.toThrow(/Unsupported kind Console \(cluster\)\. Nothing was applied/);
+    expect(created).toEqual([]);
+  });
+});
+
+/** A tool with a CRD and a webhook that checks it, through a Service of the bundle (storefront 1.9.0). */
+const admissionBundle = (opts: { inject?: boolean; group?: string; resource?: string; webhooks?: string } = {}) => `
+apiVersion: v1
+kind: Namespace
+metadata: { name: oct-w }
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata: { name: widgets.example.io }
+spec: { group: example.io, names: { kind: Widget, plural: widgets }, scope: Namespaced, versions: [{ name: v1, served: true, storage: true }] }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: webhook, namespace: oct-w }
+spec: { ports: [{ port: 443, targetPort: 9443 }], selector: { app: oct-w } }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: oct-w, namespace: oct-w }
+spec: { template: { spec: { containers: [{ name: plugin, image: quay.io/x/oct-w:1.0.0-ocp4.22 }] } } }
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+metadata:
+  name: oct-w
+${opts.inject === false ? '' : '  annotations: { service.beta.openshift.io/inject-cabundle: "true" }\n'}webhooks:
+${
+  opts.webhooks ??
+  `  - name: a.example.io
+    clientConfig: { service: { name: webhook, namespace: oct-w, path: /a } }
+    rules: [{ apiGroups: ["${opts.group ?? 'example.io'}"], apiVersions: [v1], operations: [CREATE, UPDATE], resources: [${opts.resource ?? 'widgets'}] }]
+    sideEffects: None
+    admissionReviewVersions: [v1]`
+}
+---
+apiVersion: console.openshift.io/v1
+kind: ConsolePlugin
+metadata: { name: oct-w }
+spec: { displayName: W }
+`;
+
+describe('admission objects (storefront 1.9.0)', () => {
+  const notFound = () => Object.assign(new Error('not found'), { json: { code: 404 } });
+  beforeEach(() => {
+    created.length = 0;
+    vi.mocked(k8sGet).mockReset();
+    vi.mocked(k8sGet).mockImplementation((async () => {
+      throw notFound();
+    }) as never);
+  });
+  afterEach(() => vi.mocked(k8sGet).mockReset());
+
+  it('applies them after the Deployments and Services their webhooks call, before the ConsolePlugin', async () => {
+    await applyYaml(admissionBundle());
+    expect(created).toEqual([
+      'CustomResourceDefinition/widgets.example.io',
+      'Namespace/oct-w',
+      'Service/webhook',
+      'Deployment/oct-w',
+      'ValidatingWebhookConfiguration/oct-w',
+      'ConsolePlugin/oct-w',
+    ]);
+  });
+
+  it("refuses, before any write, a webhook on a CRD that is already on the cluster and isn't this tool's", async () => {
+    const crd = (labels: Record<string, string>) => ({ kind: 'CustomResourceDefinition', metadata: { name: 'widgets.example.io', labels } });
+    vi.mocked(k8sGet).mockImplementation((async ({ model }: { model: { kind: string } }) => {
+      if (model.kind === 'CustomResourceDefinition') return crd({});
+      throw notFound();
+    }) as never);
+    await expect(applyYaml(admissionBundle(), { extensionId: 'oct-w' })).rejects.toThrow(
+      "CustomResourceDefinition/widgets.example.io already exists and isn't this tool's (no communitytools.io/extension label). This bundle's admission objects or conversion webhook would check resources the tool doesn't own. Nothing was applied.",
+    );
+    expect(created).toEqual([]);
+    vi.mocked(k8sGet).mockImplementation((async ({ model }: { model: { kind: string } }) => {
+      if (model.kind === 'CustomResourceDefinition') return crd({ [EXTENSION_LABEL]: 'oct-other' });
+      throw notFound();
+    }) as never);
+    await expect(applyYaml(admissionBundle(), { extensionId: 'oct-w' })).rejects.toThrow('(communitytools.io/extension: oct-other)');
+    expect(created).toEqual([]);
+    // One that can't be read can't be shown to be the tool's.
+    vi.mocked(k8sGet).mockImplementation((async ({ model }: { model: { kind: string } }) => {
+      if (model.kind === 'CustomResourceDefinition') throw Object.assign(new Error('forbidden'), { json: { code: 403 } });
+      throw notFound();
+    }) as never);
+    await expect(applyYaml(admissionBundle(), { extensionId: 'oct-w' })).rejects.toThrow(/Couldn't check that CustomResourceDefinition\/widgets\.example\.io, .*: forbidden\. Nothing was applied\./);
+    expect(created).toEqual([]);
+  });
+
+  it('applies when the CRD the webhook checks is already this tool\'s (an update)', async () => {
+    vi.mocked(k8sGet).mockImplementation((async ({ model }: { model: { kind: string } }) => {
+      if (model.kind === 'CustomResourceDefinition') return { kind: 'CustomResourceDefinition', metadata: { name: 'widgets.example.io', labels: { [EXTENSION_LABEL]: 'oct-w' } } };
+      throw notFound();
+    }) as never);
+    await applyYaml(admissionBundle(), { extensionId: 'oct-w' });
+    expect(created).toContain('ValidatingWebhookConfiguration/oct-w');
+  });
+
+  it("refuses a webhook beyond the bundle's own CRDs (pods) before applying anything, saying what to change", async () => {
+    await expect(applyYaml(admissionBundle({ group: '', resource: 'pods' }))).rejects.toThrow(
+      /may check only its own CustomResourceDefinitions: ValidatingWebhookConfiguration\/oct-w: webhook a\.example\.io rules\[0\]: API group "" \(the core group: pods, Secrets, ConfigMaps\.\.\.\) is not the group of a CustomResourceDefinition in this bundle.*Nothing was applied\./,
+    );
     expect(created).toEqual([]);
   });
 });
@@ -1019,5 +1126,99 @@ subjects: []
       restore();
     }
     expect(vi.mocked(k8sUpdate)).not.toHaveBeenCalled();
+  });
+
+  const LIVE_WEBHOOKS = {
+    apiVersion: 'admissionregistration.k8s.io/v1',
+    kind: 'ValidatingWebhookConfiguration',
+    metadata: { name: 'oct-w', resourceVersion: '3', labels: { [EXTENSION_LABEL]: 'oct-w' }, annotations: { 'service.beta.openshift.io/inject-cabundle': 'true' } },
+    webhooks: ['a', 'b'].map((n) => ({
+      name: `${n}.example.io`,
+      clientConfig: { service: { name: 'webhook', namespace: 'oct-w', path: `/${n}`, port: 443 }, caBundle: `SU5KRUNURUQt${n}` },
+      rules: [{ apiGroups: ['example.io'], apiVersions: ['v1'], operations: ['CREATE'], resources: ['widgets'], scope: '*' }],
+      sideEffects: 'None',
+      admissionReviewVersions: ['v1'],
+      timeoutSeconds: 10,
+    })),
+  };
+  const TWO_WEBHOOKS = ['a', 'b']
+    .map(
+      (n) => `  - name: ${n}.example.io
+    clientConfig: { service: { name: webhook, namespace: oct-w, path: /${n} }${n === 'b' ? ', caBundle: QlVORExF' : ''} }
+    rules: [{ apiGroups: [example.io], apiVersions: [v1], operations: [CREATE, UPDATE], resources: [widgets] }]
+    sideEffects: None
+    admissionReviewVersions: [v1]`,
+    )
+    .join('\n');
+
+  it("keeps each webhook's injected caBundle when the bundle asks for service-ca injection and sets none itself", async () => {
+    live['ValidatingWebhookConfiguration/oct-w'] = LIVE_WEBHOOKS;
+    try {
+      const log = await applyYaml(admissionBundle({ webhooks: TWO_WEBHOOKS }), { extensionId: 'oct-w' });
+      expect(log).toContain('updated ValidatingWebhookConfiguration/oct-w');
+    } finally {
+      restore();
+    }
+    const out = updates['ValidatingWebhookConfiguration/oct-w'];
+    expect(out.webhooks.map((w: any) => [w.name, w.clientConfig.caBundle])).toEqual([
+      ['a.example.io', 'SU5KRUNURUQta'],
+      ['b.example.io', 'QlVORExF'],
+    ]);
+    // Everything else comes from the bundle.
+    expect(out.webhooks[0].rules[0].operations).toEqual(['CREATE', 'UPDATE']);
+    expect(out.webhooks[0].timeoutSeconds).toBeUndefined();
+    expect(out.metadata.labels[EXTENSION_LABEL]).toBe('oct-w');
+  });
+
+  it('never takes over an existing admission object that is not this tool\'s, even unlabelled', async () => {
+    live['ValidatingWebhookConfiguration/oct-w'] = { ...LIVE_WEBHOOKS, metadata: { ...LIVE_WEBHOOKS.metadata, labels: {} } };
+    try {
+      await expect(applyYaml(admissionBundle({ webhooks: TWO_WEBHOOKS }), { extensionId: 'oct-w' })).rejects.toThrow(
+        /Updating the existing ValidatingWebhookConfiguration\/oct-w failed: it already exists and isn't this tool's .*never takes over an existing admission object/,
+      );
+    } finally {
+      restore();
+    }
+    expect(updates['ValidatingWebhookConfiguration/oct-w']).toBeUndefined();
+  });
+
+  it("keeps a CRD conversion webhook's injected caBundle when the bundle's CRD asks for injection", async () => {
+    const conversion = (caBundle?: string) => ({
+      strategy: 'Webhook',
+      webhook: { conversionReviewVersions: ['v1'], clientConfig: { service: { name: 'webhook', namespace: 'oct-w', path: '/convert' }, ...(caBundle ? { caBundle } : {}) } },
+    });
+    live['CustomResourceDefinition/widgets.example.io'] = {
+      kind: 'CustomResourceDefinition',
+      metadata: { name: 'widgets.example.io', resourceVersion: '4', labels: { [EXTENSION_LABEL]: 'oct-w' } },
+      spec: { group: 'example.io', names: { kind: 'Widget', plural: 'widgets' }, scope: 'Namespaced', versions: [{ name: 'v1', served: true, storage: true }], conversion: conversion('SU5KRUNURUQ=') },
+      status: { storedVersions: ['v1'] },
+    };
+    const bundle = (inject: boolean) =>
+      dump({
+        apiVersion: 'apiextensions.k8s.io/v1',
+        kind: 'CustomResourceDefinition',
+        metadata: { name: 'widgets.example.io', ...(inject ? { annotations: { 'service.beta.openshift.io/inject-cabundle': 'true' } } : {}) },
+        spec: { group: 'example.io', names: { kind: 'Widget', plural: 'widgets' }, scope: 'Namespaced', versions: [{ name: 'v1', served: true, storage: true }], conversion: conversion() },
+      }) +
+      '---\napiVersion: v1\nkind: Namespace\nmetadata: { name: oct-w }\n---\napiVersion: v1\nkind: Service\nmetadata: { name: webhook, namespace: oct-w }\nspec: { selector: { app: oct-w } }\n';
+    try {
+      await applyYaml(bundle(true), { extensionId: 'oct-w' });
+      expect(updates['CustomResourceDefinition/widgets.example.io'].spec.conversion.webhook.clientConfig.caBundle).toBe('SU5KRUNURUQ=');
+      await applyYaml(bundle(false), { extensionId: 'oct-w' });
+      expect(updates['CustomResourceDefinition/widgets.example.io'].spec.conversion.webhook.clientConfig.caBundle).toBeUndefined();
+    } finally {
+      restore();
+    }
+  });
+
+  it('takes the bundle as it is when it does not ask for injection', async () => {
+    live['ValidatingWebhookConfiguration/oct-w'] = LIVE_WEBHOOKS;
+    try {
+      await applyYaml(admissionBundle({ webhooks: TWO_WEBHOOKS, inject: false }), { extensionId: 'oct-w' });
+    } finally {
+      restore();
+    }
+    const out = updates['ValidatingWebhookConfiguration/oct-w'];
+    expect(out.webhooks.map((w: any) => w.clientConfig.caBundle)).toEqual([undefined, 'QlVORExF']);
   });
 });

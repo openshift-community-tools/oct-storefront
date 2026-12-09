@@ -1,7 +1,7 @@
 /** scripts/check-api.ts against fixture API responses (no network). */
 import { describe, expect, it } from 'vitest';
 import type { CommunityTool } from '../../src/utils/catalog-types';
-import { API_SHA_SINCE, apiProblems } from '../check-api';
+import { API_SHA_SINCE, API_UPSTREAM_SINCE, apiProblems } from '../check-api';
 
 const Q = 'quay.io/openshift-community-tools/oct-x';
 const URL = `https://raw.githubusercontent.com/openshift-community-tools/oct-x/${'c'.repeat(40)}/deploy/bundle.yaml`;
@@ -78,6 +78,36 @@ describe('apiProblems', () => {
       const notes: string[] = [];
       expect(apiProblems(tools, { extensions: [...api().extensions, other] }, { apiVersion: '1.3.0', notes })).toEqual([missing]);
       expect(notes).toEqual([]);
+    });
+  });
+
+  describe('spec.upstream (a packaged upstream project)', () => {
+    const UP = { git: 'https://github.com/upstream-org/project', author: 'Jane Doe', issues: 'https://github.com/upstream-org/project/issues' };
+    const UPSTREAM = [{ ...TOOLS[0], spec: { ...TOOLS[0].spec, upstream: UP } }] as unknown as CommunityTool[];
+    const withUp = (upstream: unknown) => ({ extensions: [{ ...api().extensions[0], upstream }] });
+
+    it("accepts the catalog's value, and none on both sides", () => {
+      expect(apiProblems(UPSTREAM, withUp(UP), { apiVersion: API_UPSTREAM_SINCE })).toEqual([]);
+      expect(apiProblems(TOOLS, api(), { apiVersion: API_UPSTREAM_SINCE })).toEqual([]);
+    });
+
+    it('refuses another value, one the catalog lacks, and one the storefront would drop', () => {
+      expect(apiProblems(UPSTREAM, withUp({ ...UP, issues: 'https://example.com/issues' }))).toEqual([
+        `oct-x: the API's spec.upstream (Jane Doe, ${UP.git}, https://example.com/issues) is not the catalog's (Jane Doe, ${UP.git}, ${UP.issues})`,
+      ]);
+      expect(apiProblems(TOOLS, withUp(UP))).toEqual([`oct-x: the API serves a spec.upstream the catalog doesn't have (Jane Doe, ${UP.git}, ${UP.issues})`]);
+      expect(apiProblems(UPSTREAM, withUp({ ...UP, git: 'javascript:alert(1)' }))).toEqual([
+        'oct-x: the API serves a spec.upstream the storefront would drop (not https URLs and an author)',
+      ]);
+    });
+
+    it('a missing value is a note before API 1.5.0, and fails from it or when the version is unknown', () => {
+      const missing = "oct-x: the API doesn't serve the catalog's spec.upstream (re-seed the tool)";
+      const notes: string[] = [];
+      expect(apiProblems(UPSTREAM, api(), { apiVersion: '1.4.0', notes })).toEqual([]);
+      expect(notes).toEqual([`${missing}; accepted while the API is older than 1.5.0 (1.4.0)`]);
+      expect(apiProblems(UPSTREAM, api(), { apiVersion: '1.5.0' })).toEqual([missing]);
+      expect(apiProblems(UPSTREAM, api())).toEqual([missing]);
     });
   });
 

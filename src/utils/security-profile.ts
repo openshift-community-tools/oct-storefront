@@ -10,6 +10,8 @@
  * tests can use it outside the browser.
  */
 import { loadAll } from 'js-yaml';
+import { checkAdmission, checkConversionWebhooks } from './admission';
+import { isProtectedNamespace } from './namespaces';
 
 export type SecurityLevel = 'plugin' | 'namespaced' | 'cluster-read' | 'cluster-write' | 'privileged';
 
@@ -76,6 +78,20 @@ export interface ProxyInfo {
   authorization: string;
 }
 
+/** An admission object (webhook configuration, policy or binding) and what it checks (admission.ts). */
+export interface AdmissionInfo {
+  object: string;
+  kind: string;
+  /** `<resource>.<group>` of the bundle's own CRDs it checks. */
+  checks: string[];
+  /** A webhook's Service, or a binding's policy. */
+  via?: string;
+  /** Whether it keeps to the bundle's own CRDs (the storefront refuses the bundle otherwise). */
+  ok: boolean;
+  /** Why it doesn't (empty when ok). */
+  problems: string[];
+}
+
 export interface SecurityProfile {
   level: SecurityLevel;
   kinds: Record<string, number>;
@@ -91,6 +107,7 @@ export interface SecurityProfile {
   secretsInBundle: Array<{ name: string; hasData: boolean }>;
   networkPolicies: string[];
   proxies: ProxyInfo[];
+  admission: AdmissionInfo[];
   findings: ProfileFinding[];
 }
 
@@ -135,15 +152,7 @@ export function reservedClusterRole(name: string): boolean {
 const WRITE_VERBS = ['create', 'update', 'patch', 'delete', 'deletecollection'];
 const AGGREGATE_LABEL_PREFIX = 'rbac.authorization.k8s.io/aggregate-to-';
 
-/**
- * Namespaces a community tool should never put objects in: the storefront's own
- * (policy, admission settings, caches) and the platform's. RBAC granted inside them
- * is judged like cluster-wide RBAC, because their ServiceAccounts and config are
- * cluster-critical.
- */
-export function isProtectedNamespace(ns: string): boolean {
-  return ns === 'oct-storefront' || ns === 'default' || ns === 'openshift' || ns.startsWith('openshift-') || ns.startsWith('kube-');
-}
+export { isProtectedNamespace };
 
 /** `pods/exec` matches `pods/exec`, `pods/*`, `* /exec` (without the space) and `*`. */
 function resMatch(resources: string[], target: string): boolean {
@@ -392,6 +401,7 @@ export function deriveProfile(yaml: string, opts: DeriveOptions = {}): SecurityP
     secretsInBundle: [],
     networkPolicies: [],
     proxies: [],
+    admission: [],
     findings: [],
   };
   const findings = profile.findings;
@@ -724,6 +734,43 @@ export function deriveProfile(yaml: string, opts: DeriveOptions = {}): SecurityP
         message: `Puts an object in namespace ${ns}, which this bundle does not create.`,
       });
     }
+  }
+
+  // Admission objects may check only the bundle's own CRDs (admission.ts); the storefront
+  // refuses a bundle with one that doesn't, before applying anything.
+  for (const a of checkAdmission(docs)) {
+    const ok = a.problems.length === 0;
+    profile.admission.push({ object: a.object, kind: a.kind, checks: a.checks, via: a.via, ok, problems: a.problems });
+    if (ok) {
+      const verb = a.kind === 'MutatingWebhookConfiguration' ? 'Can change and check' : 'Checks';
+      findings.push({
+        id: 'admission-own-groups',
+        severity: 'info',
+        object: a.object,
+        level: 'cluster-write',
+        message: `${verb} requests for ${a.checks.join(', ') || 'no resources'} (the bundle's own CustomResourceDefinitions)${a.via ? ` through ${a.via}` : ''}.`,
+      });
+    } else {
+      findings.push({
+        id: 'admission-outside-own-groups',
+        severity: 'high',
+        object: a.object,
+        level: 'privileged',
+        message: `Admission object that doesn't keep to the bundle's own CustomResourceDefinitions (the storefront refuses it): ${a.problems.join('; ')}.`,
+      });
+    }
+  }
+
+  // A CRD's conversion webhook follows the same Service rules (no url, ClusterIP with a selector).
+  for (const c of checkConversionWebhooks(docs)) {
+    if (!c.problems.length) continue;
+    findings.push({
+      id: 'conversion-webhook-outside-bundle',
+      severity: 'high',
+      object: c.object,
+      level: 'privileged',
+      message: `Conversion webhook that doesn't call a ClusterIP Service of the bundle (the storefront refuses it): ${c.problems.join('; ')}.`,
+    });
   }
 
   if (profile.proxies.length > 0 && profile.networkPolicies.length === 0) {

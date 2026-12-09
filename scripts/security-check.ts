@@ -35,6 +35,10 @@
  *   - a catalog row whose inline deployYAML has a kind newer storefronts added (KIND_SINCE:
  *     NetworkPolicy from 1.6.0) but no versions[].minStorefront of at least that release;
  *   - a row with both deployYAML and deployURL (clusters on the public catalog get only the URL);
+ *   - a bundle with an admission object (webhook configuration, ValidatingAdmissionPolicy or
+ *     binding) that checks more than the bundle's own CRDs, calls anything but a Service of
+ *     the bundle in a namespace it creates, or has side effects (src/utils/admission.ts: the
+ *     rule the apply engine enforces; module bundles get it through checkModuleBundle);
  *   - rows of one release that differ in deployURL, deploySHA256 or minStorefront;
  *   - a module-owned row whose tag names another commit, or shares its name with a branch;
  *     whose bytes don't match its deploySHA256; whose bundle breaks the module rules
@@ -42,7 +46,8 @@
  *     their registry and no image triggers, no platform Namespace, AUTH_MODE preserved, not a
  *     --preview bundle) or
  *     whose images don't resolve to the pinned digests (checkModuleImages: on each minor,
- *     the plugin storefront 1.7 runs is the row's image and the bundle's plugin build);
+ *     the plugin storefront 1.7 runs is the row's image and the bundle's plugin build; for a
+ *     tool with spec.upstream, the row's image is the bundle's pinned plugin reference);
  *     whose tool has no spec.security; or a published release (in the catalog at the merge
  *     base with origin/main) whose deployURL or deploySHA256 changed.
  * A module-owned bundle with no baseline or review entry of its own uses the newest
@@ -62,6 +67,7 @@ import { createHash } from 'crypto';
 import { loadAll } from 'js-yaml';
 import { readdirSync, readFileSync, writeFileSync, existsSync } from 'fs';
 import { join } from 'path';
+import { admissionProblems } from '../src/utils/admission';
 import { canonicalBundle } from '../src/utils/bundle-fingerprint';
 import { CommunityTool, compareSemver, STOREFRONT_VERSION, ToolVersion } from '../src/utils/catalog-types';
 import { KIND_SINCE } from '../src/utils/k8s-models';
@@ -117,7 +123,7 @@ const rowErrors: string[] = [];
 const moduleBundles = new Set<string>();
 const localModules = new Set<string>();
 const unreadModules = new Map<string, string>();
-const moduleImageChecks: { at: string; text: string; plugin: string; row: Partial<ToolVersion> }[] = [];
+const moduleImageChecks: { at: string; text: string; plugin: string; row: Partial<ToolVersion>; upstream: boolean }[] = [];
 const readModule = memo((url: string, gitRef?: string, version?: string, deploySHA256?: string, git?: string) =>
   readModuleURL(url, { gitRef, version, deploySHA256 }, git, { cacheDir: localBundles ? BUNDLE_CACHE : undefined }),
 );
@@ -175,7 +181,7 @@ for (const t of tools) {
     moduleBundles.add(id);
     if (m.local) localModules.add(id);
     checkModuleBundle(m.text, src.minStorefront).forEach((e) => rowErrors.push(`${at}: ${e}`));
-    moduleImageChecks.push({ at, text: m.text, plugin: t.spec.consolePlugin, row: src });
+    moduleImageChecks.push({ at, text: m.text, plugin: t.spec.consolePlugin, row: src, upstream: Boolean(t.spec.upstream) });
   }
   const versions = t.spec.versions || [];
   if (versions.some(isModuleRow) && !t.spec.security) {
@@ -311,10 +317,16 @@ if (update) {
 
 const baseline = loadBaseline();
 const hard: string[] = [...unparsable.map((u) => `${u}; the security profile can't be derived`), ...rowErrors];
+// The apply engine refuses admission objects beyond the bundle's own CRDs; module bundles
+// already got this rule from checkModuleBundle (rowErrors).
+for (const id of Object.keys(bundleText).sort()) {
+  if (moduleBundles.has(id)) continue;
+  for (const { label, text } of allTexts(id)) admissionProblems(parseBundle(text)).forEach((p) => hard.push(`${label}: ${p}`));
+}
 // The registry: each image lookup once per run.
 const resolve = memo(skopeoDigest);
 for (const c of moduleImageChecks) {
-  const r = checkModuleImages(c.text, c.plugin, c.row, resolve);
+  const r = checkModuleImages(c.text, c.plugin, c.row, resolve, { upstream: c.upstream });
   r.errors.forEach((e) => hard.push(`${c.at}: ${e}`));
   r.unchecked.forEach((u) => remoteUnchecked.push(`${c.at}: ${u}`));
 }

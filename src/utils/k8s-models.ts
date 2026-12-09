@@ -181,7 +181,44 @@ export const NetworkPolicyModel: K8sModel = {
   namespaced: true,
 };
 
-/** Read only: the policy page shows whether the admission policy pack is installed. Not an installable kind. */
+/**
+ * Admission objects (storefront 1.9.0 and later): a bundle may ship them only to check
+ * its own CustomResourceDefinitions (src/utils/admission.ts). The policy page also reads
+ * bindings to show whether the admission policy pack is installed.
+ */
+export const MutatingWebhookConfigurationModel: K8sModel = {
+  apiGroup: 'admissionregistration.k8s.io',
+  apiVersion: 'v1',
+  kind: 'MutatingWebhookConfiguration',
+  abbr: 'MWC',
+  label: 'MutatingWebhookConfiguration',
+  labelPlural: 'MutatingWebhookConfigurations',
+  plural: 'mutatingwebhookconfigurations',
+  namespaced: false,
+};
+
+export const ValidatingWebhookConfigurationModel: K8sModel = {
+  apiGroup: 'admissionregistration.k8s.io',
+  apiVersion: 'v1',
+  kind: 'ValidatingWebhookConfiguration',
+  abbr: 'VWC',
+  label: 'ValidatingWebhookConfiguration',
+  labelPlural: 'ValidatingWebhookConfigurations',
+  plural: 'validatingwebhookconfigurations',
+  namespaced: false,
+};
+
+export const ValidatingAdmissionPolicyModel: K8sModel = {
+  apiGroup: 'admissionregistration.k8s.io',
+  apiVersion: 'v1',
+  kind: 'ValidatingAdmissionPolicy',
+  abbr: 'VAP',
+  label: 'ValidatingAdmissionPolicy',
+  labelPlural: 'ValidatingAdmissionPolicies',
+  plural: 'validatingadmissionpolicies',
+  namespaced: false,
+};
+
 export const ValidatingAdmissionPolicyBindingModel: K8sModel = {
   apiGroup: 'admissionregistration.k8s.io',
   apiVersion: 'v1',
@@ -215,6 +252,11 @@ export const KIND_MODELS: Record<string, K8sModel> = {
   // From storefront 1.6. Catalog rows whose manifest has a NetworkPolicy set
   // versions[].minStorefront so older storefronts refuse them cleanly.
   NetworkPolicy: NetworkPolicyModel,
+  // From storefront 1.9, limited to the bundle's own CRDs (admission.ts).
+  MutatingWebhookConfiguration: MutatingWebhookConfigurationModel,
+  ValidatingWebhookConfiguration: ValidatingWebhookConfigurationModel,
+  ValidatingAdmissionPolicy: ValidatingAdmissionPolicyModel,
+  ValidatingAdmissionPolicyBinding: ValidatingAdmissionPolicyBindingModel,
 };
 
 /**
@@ -225,6 +267,10 @@ export const KIND_MODELS: Record<string, K8sModel> = {
  */
 export const KIND_SINCE: Record<string, string> = {
   NetworkPolicy: '1.6.0',
+  MutatingWebhookConfiguration: '1.9.0',
+  ValidatingWebhookConfiguration: '1.9.0',
+  ValidatingAdmissionPolicy: '1.9.0',
+  ValidatingAdmissionPolicyBinding: '1.9.0',
 };
 
 export function modelForKind(kind: string): K8sModel | undefined {

@@ -164,6 +164,30 @@ describe('evaluate: individual rules (enforce)', () => {
     expect(evaluate(enforce('allowRoutes: false'), ctx(bm)).reasons.map((r) => r.id)).toContain('route');
   });
 
+  it('a blocked registry says what a cluster admin adds to allowedRegistries; for a packaged upstream project, why', () => {
+    const reason = (extra: Partial<InstallContext> = {}) =>
+      evaluate(enforce('allowedRegistries: [quay.io/openshift-community-tools]'), ctx(plugin(), extra)).reasons.find((r) => r.id === 'registry')!;
+    expect(reason().message).toBe(
+      'Images from registries not on the allowed list: quay.io/example/oct-x:1.0.0-ocp4.22. To install it, a cluster admin adds quay.io/example to allowedRegistries in the cluster policy, or sets perTool.oct-x.allowedRegistries to [quay.io/example] for this tool only (a per-tool list replaces the global one).',
+    );
+    expect(reason({ upstream: true }).message).toContain("This tool is packaged from an upstream project and runs the upstream's own images.");
+    expect(reason({ upstream: true }).gate).toBe('block');
+    // The per-tool list replaces the global one, so the hint names every registry the tool uses.
+    const two = deriveProfile(`apiVersion: apps/v1
+kind: Deployment
+metadata: { name: oct-x, namespace: oct-x }
+spec:
+  template:
+    spec:
+      containers:
+        - { name: plugin, image: "docker.io/upstream-org/plugin:v1" }
+        - { name: helper, image: "quay.io/openshift-community-tools/oct-x-helper:1.0.0-ocp4.22" }
+`);
+    const msg = evaluate(enforce('allowedRegistries: [quay.io/openshift-community-tools]'), ctx(two)).reasons.find((r) => r.id === 'registry')!.message;
+    expect(msg).toContain('a cluster admin adds docker.io/upstream-org to allowedRegistries');
+    expect(msg).toContain('sets perTool.oct-x.allowedRegistries to [docker.io/upstream-org, quay.io/openshift-community-tools] for this tool only');
+  });
+
   it('allowedRegistries matches by prefix, not substring', () => {
     expect(evaluate(enforce('allowedRegistries: [quay.io/example]'), ctx(plugin())).outcome).toBe('allow');
     expect(evaluate(enforce('allowedRegistries: [quay.io/exam]'), ctx(plugin())).outcome).toBe('block');

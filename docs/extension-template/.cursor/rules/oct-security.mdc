@@ -22,6 +22,9 @@ oct-storefront `docs/security-model.md` and the Security section of
 - Ask for the least RBAC that works. Prefer a Role in the tool's namespace over a
   ClusterRole. No `*` verbs, resources or API groups. No `escalate`, `bind`,
   `impersonate`, cluster-wide Secret reads, or bindings to cluster-admin/admin/edit.
+- Webhooks and admission policies (storefront 1.9.0 and later) only for the tool's own
+  CRDs: every rule names their groups and resources, a webhook calls a Service of the
+  bundle in the tool's namespace with `sideEffects: None`. The storefront refuses anything else.
 - Objects the tool creates at runtime outside its own namespace, cluster-scoped objects
   (an SCC, a Subscription, a Namespace) and RBAC grants (a RoleBinding in another
   namespace) are labelled `communitytools.io/extension: <id>` and declared in

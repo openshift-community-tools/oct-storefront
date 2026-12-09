@@ -42,11 +42,11 @@ spec:
       gitRef: v1.0.0
 ```
 
-Module-owned releases (tools with a backend or companions) add `deployURL`, `deploySHA256` and `minStorefront` to both rows, exactly as `render-module-bundle.sh` prints them.
+Module-owned releases (tools with a backend or companions) add `deployURL`, `deploySHA256` and `minStorefront` to every row, exactly as `render-module-bundle.sh` prints them.
 
 **Hard rule:** never list a catalog row for (version, OpenShift minor) unless that **exact** combined tag exists and is **public**. That is what caused Add-success / Open-404 (`:1.1.0` cataloged, only `:4.22` published).
 
-**Always publish both OpenShift minors.** Every published image (plugin, sidecars, storefront, catalog-service when rebuilt) gets **both** tags: `<semver>-ocp4.21` and `<semver>-ocp4.22`. Same bits → two tags on one digest. Never catalog a (version, minor) unless that exact public tag exists. Catalog `versions[]` lists both minors when the tags exist.
+**Always publish both OpenShift minors.** Every published image (plugin, sidecars, storefront, catalog-service when rebuilt) gets **both** tags: `<semver>-ocp4.21` and `<semver>-ocp4.22`. Same bits → two tags on one digest. Never catalog a (version, minor) unless that exact public tag exists. Catalog `versions[]` lists both minors when the tags exist, unless the tool's `spec.minOpenShift`/`spec.maxOpenShift` narrows them (then exactly the minors in that range).
 
 **Storefront UI** (Choose version, tile icons, copy) lives in the webpack image, not ConfigMap `community-tools-cache`. Any storefront UI change bumps storefront semver and `deploy/install.yaml` to a **new combined tag**. Never ship plugin JS by retagging the only install tag (`IfNotPresent` will keep the old digest). Catalog-only apply shows new **tiles**, not new storefront **chrome**.
 

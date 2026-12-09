@@ -7,7 +7,8 @@ import {
   K8sModel,
   K8sResourceCommon,
 } from '@openshift-console/dynamic-plugin-sdk';
-import { modelForKind, NamespaceModel } from './k8s-models';
+import { ADMISSION_KINDS, admissionProblems, admissionTargetCrds, INJECT_CABUNDLE_ANNOTATION, WEBHOOK_KINDS } from './admission';
+import { CustomResourceDefinitionModel, modelForKind, NamespaceModel } from './k8s-models';
 
 /** Optional PVC annotation: suggested StorageClass. Empty = cluster default. Add UI can override. Never a lab class name in YAML. */
 export const PVC_STORAGE_CLASS_ANNOTATION = 'communitytools.io/storage-class';
@@ -65,7 +66,11 @@ type PvcDoc = K8sResourceCommon & {
   };
 };
 
-/** Create PVCs before Deployments so pods that mount them can schedule. */
+/**
+ * Create PVCs before Deployments so pods that mount them can schedule, and admission
+ * objects after the Deployments and Services their webhooks call (they check only the
+ * bundle's own CRDs, so nothing the bundle creates goes through them).
+ */
 const APPLY_KIND_ORDER: Record<string, number> = {
   CustomResourceDefinition: -10,
   Namespace: 0,
@@ -81,6 +86,10 @@ const APPLY_KIND_ORDER: Record<string, number> = {
   Route: 100,
   NetworkPolicy: 105,
   Deployment: 110,
+  ValidatingAdmissionPolicy: 112,
+  ValidatingAdmissionPolicyBinding: 113,
+  ValidatingWebhookConfiguration: 114,
+  MutatingWebhookConfiguration: 115,
   ConsolePlugin: 120,
 };
 
@@ -216,6 +225,13 @@ export async function applyYaml(raw: string, opts: ApplyYamlOpts = {}): Promise<
       `Unsupported kind ${unsupported.join(', ')}. Nothing was applied. Include it in the storefront kind map or use a supported plugin manifest.`,
     );
   }
+  // Admission objects may check only the bundle's own CRDs, through its own Services.
+  const admission = admissionProblems(docs);
+  if (admission.length > 0) {
+    throw new Error(
+      `This bundle's admission objects may check only its own CustomResourceDefinitions: ${admission.join('; ')}. Nothing was applied.`,
+    );
+  }
   const unnamed = unnamedDocs(docs);
   if (unnamed.length > 0) {
     throw new Error(
@@ -228,6 +244,7 @@ export async function applyYaml(raw: string, opts: ApplyYamlOpts = {}): Promise<
       `Namespace ${missing.join(', ')} does not exist on this cluster, and this bundle puts objects there (it may need an operator, such as ODF, installed first). Nothing was applied.`,
     );
   }
+  await refuseForeignAdmissionTargets(docs, opts.extensionId ? extensionLabelValue(opts.extensionId) : '');
   await refuseSelectorChanges(docs);
   const log: string[] = [];
   const created: { model: K8sModel; obj: K8sResourceCommon }[] = [];
@@ -361,7 +378,8 @@ function appliedResources(live: Obj & K8sResourceCommon): Record<string, unknown
 /**
  * Kinds an Add/Update converges to the bundle when they already exist: the
  * bundle wins for the objects a tool owns, so an upgraded tool runs with this
- * version's CRDs, RBAC, pod template, Services, Routes and NetworkPolicies.
+ * version's CRDs, RBAC, pod template, Services, Routes, NetworkPolicies and
+ * admission objects.
  * keepClusterState lists the little cluster state that is kept. Namespaces,
  * Secrets and PVCs are never touched: they hold data or are shared.
  */
@@ -378,6 +396,10 @@ const CONVERGE_KINDS = new Set([
   'Route',
   'NetworkPolicy',
   'Deployment',
+  'MutatingWebhookConfiguration',
+  'ValidatingWebhookConfiguration',
+  'ValidatingAdmissionPolicy',
+  'ValidatingAdmissionPolicyBinding',
 ]);
 
 /** Whether an Add/Update changes an object of this kind that already exists. */
@@ -386,8 +408,10 @@ export function updatesExisting(kind: string): boolean {
 }
 
 /**
- * Never change an existing object labelled for another tool. prepareInstall's
- * preflight already refuses such installs; this re-checks at apply time.
+ * Never change an existing object labelled for another tool, nor an existing admission
+ * object that isn't this tool's (labelled or not): replacing a platform webhook
+ * configuration or the admission pack's binding would switch its checks off.
+ * prepareInstall's preflight already refuses such installs; this re-checks at apply time.
  */
 function refuseOtherToolsObject(doc: K8sResourceCommon, live: K8sResourceCommon): void {
   const mine = doc.metadata?.labels?.[EXTENSION_LABEL];
@@ -395,6 +419,9 @@ function refuseOtherToolsObject(doc: K8sResourceCommon, live: K8sResourceCommon)
   const owner = live?.metadata?.labels?.[EXTENSION_LABEL];
   if (owner && owner !== mine) {
     throw new Error(`it belongs to another tool (${EXTENSION_LABEL}: ${owner}) and was not changed.`);
+  }
+  if (!owner && ADMISSION_KINDS.includes(doc.kind || '')) {
+    throw new Error(`it already exists and isn't this tool's (no ${EXTENSION_LABEL} label), and a tool never takes over an existing admission object; it was not changed.`);
   }
 }
 
@@ -418,6 +445,35 @@ async function convergeExisting(model: K8sModel, doc: K8sResourceCommon, log: st
       if ((e as { json?: { code?: number } })?.json?.code !== 409) throw e;
       if (attempt >= RETRY_BACKOFF_MS.length) throw new Error('the object changed while updating; run the update again.');
       await sleep(RETRY_BACKOFF_MS[attempt]);
+    }
+  }
+}
+
+/**
+ * Before the first write: every CRD the bundle's admission objects check or take parameters
+ * from, and every CRD with a conversion webhook (admissionTargetCrds), must be this tool's
+ * on the cluster: not there yet, or labelled for it. Otherwise a bundle could copy a CRD
+ * another tool or operator installed, have it adopted, and check (or convert) its
+ * resources. A CRD that can't be read is refused too: it can't be shown to be the tool's.
+ */
+async function refuseForeignAdmissionTargets(docs: K8sResourceCommon[], mine: string): Promise<void> {
+  for (const name of admissionTargetCrds(docs as Obj[])) {
+    let live: K8sResourceCommon | undefined;
+    try {
+      live = (await k8sGet({ model: CustomResourceDefinitionModel, name })) as K8sResourceCommon;
+    } catch (e) {
+      const err = e as { json?: { code?: number }; code?: number };
+      if (err?.json?.code === 404 || err?.code === 404) continue;
+      throw new Error(
+        `Couldn't check that CustomResourceDefinition/${name}, which this bundle's admission objects or conversion webhook use, isn't another tool's: ${e instanceof Error ? e.message : String(e)}. Nothing was applied.`,
+      );
+    }
+    if (!live) continue;
+    const owner = live.metadata?.labels?.[EXTENSION_LABEL];
+    if (!mine || owner !== mine) {
+      throw new Error(
+        `CustomResourceDefinition/${name} already exists and isn't this tool's (${owner ? `${EXTENSION_LABEL}: ${owner}` : `no ${EXTENSION_LABEL} label`}). This bundle's admission objects or conversion webhook would check resources the tool doesn't own. Nothing was applied.`,
+      );
     }
   }
 }
@@ -493,7 +549,7 @@ async function convergeToBundle(model: K8sModel, doc: K8sResourceCommon, existin
     if (add && Object.keys(add).length) metadata[key] = { ...(existing.metadata?.[key] || {}), ...add };
   }
   next.metadata = metadata;
-  keepClusterState(doc.kind || '', next, existing, preserveEnvNames(doc));
+  keepClusterState(doc.kind || '', next, existing, preserveEnvNames(doc), doc);
   if (sameJson(next, existing)) return false;
   // Full update with the fetched resourceVersion: a concurrent change fails (409) instead of being lost.
   const out = (await k8sUpdate({ model, data: next as K8sResourceCommon, name, ns })) as K8sResourceCommon | undefined;
@@ -526,7 +582,10 @@ type ServiceSpec = {
   ports?: ServicePort[];
 };
 type CrdVersion = { name?: string; served?: boolean; storage?: boolean };
-type CrdLike = { spec?: { versions?: CrdVersion[] }; status?: { storedVersions?: string[] } };
+type CrdLike = {
+  spec?: { versions?: CrdVersion[]; conversion?: { webhook?: { clientConfig?: { caBundle?: string } } } };
+  status?: { storedVersions?: string[] };
+};
 
 function preserveEnvNames(doc: K8sResourceCommon): string[] {
   return (doc.metadata?.annotations?.[PRESERVE_ENV_ANNOTATION] || '')
@@ -562,8 +621,15 @@ function preserveEnvNames(doc: K8sResourceCommon): string[] {
  *  - CustomResourceDefinition: versions still in `status.storedVersions`
  *    (served, not storage) that the bundle dropped; the API server rejects
  *    removing them, and objects stored in them must stay readable.
+ *    With INJECT_CABUNDLE_ANNOTATION "true" on the bundle's CRD, the conversion
+ *    webhook's `clientConfig.caBundle` when the bundle sets none (as below).
+ *  - Mutating/ValidatingWebhookConfiguration: when the bundle's object has
+ *    INJECT_CABUNDLE_ANNOTATION "true", each webhook's `clientConfig.caBundle`
+ *    the bundle doesn't set (matched by webhook name): OpenShift's service-ca
+ *    injected it, and writing it empty would break the webhook until it injects
+ *    it again.
  */
-function keepClusterState(kind: string, next: Obj, live: Obj, preserveEnv: string[]): void {
+function keepClusterState(kind: string, next: Obj, live: Obj, preserveEnv: string[], bundle?: K8sResourceCommon): void {
   if (kind === 'Deployment') {
     const record = keepDeploymentState(next.spec as DeploymentSpec, live.spec as DeploymentSpec, preserveEnv, appliedResources(live as Obj & K8sResourceCommon));
     const meta = next.metadata as { annotations?: Record<string, string> };
@@ -594,6 +660,24 @@ function keepClusterState(kind: string, next: Obj, live: Obj, preserveEnv: strin
       const old = (live as CrdLike).spec?.versions?.find((v) => v.name === stored);
       if (old) versions.push({ ...old, served: true, storage: false });
     }
+    const cc = (next as CrdLike).spec?.conversion?.webhook?.clientConfig;
+    const injected = (live as CrdLike).spec?.conversion?.webhook?.clientConfig?.caBundle;
+    if (bundle?.metadata?.annotations?.[INJECT_CABUNDLE_ANNOTATION] === 'true' && cc && !cc.caBundle && injected) cc.caBundle = injected;
+  } else if (WEBHOOK_KINDS.includes(kind) && bundle?.metadata?.annotations?.[INJECT_CABUNDLE_ANNOTATION] === 'true') {
+    keepInjectedCaBundles(next as WebhookConfig, live as WebhookConfig);
+  }
+}
+
+type WebhookConfig = { webhooks?: Array<{ name?: string; clientConfig?: { caBundle?: string } }> };
+
+/** Each webhook's caBundle from the cluster, where the bundle's webhook of the same name sets none. */
+function keepInjectedCaBundles(next: WebhookConfig, live: WebhookConfig): void {
+  if (!Array.isArray(next.webhooks) || !Array.isArray(live.webhooks)) return;
+  for (const w of next.webhooks) {
+    const cc = w?.clientConfig;
+    if (!cc || typeof cc !== 'object' || cc.caBundle) continue;
+    const injected = live.webhooks.find((x) => x?.name === w.name)?.clientConfig?.caBundle;
+    if (injected) cc.caBundle = injected;
   }
 }
 
