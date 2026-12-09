@@ -61,6 +61,11 @@ on:
         required: false
         type: string
         default: ''
+      minors:
+        description: The OpenShift minors the release serves, separated by spaces (default the catalog's minors within the tool's spec.minOpenShift and spec.maxOpenShift, both for most tools)
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -104,11 +109,13 @@ jobs:
           MODULE_PATH: ${{ inputs.module-path }}
           ALLOW_NAMESPACES: ${{ inputs.allow-namespaces }}
           ACCEPT_FINDINGS: ${{ inputs.accept-findings }}
+          MINORS: ${{ inputs.minors }}
           REPO_NAME: ${{ github.event.repository.name }}
         run: |
           set -f  # sources and namespaces are words, never globs
           args=(--tool "$TOOL" --module "$GITHUB_WORKSPACE/module/$MODULE_PATH" --bundle "$BUNDLE")
           for ns in $ALLOW_NAMESPACES; do args+=(--allow-namespace "$ns"); done
+          if [[ -n "${MINORS// }" ]]; then args+=(--minors "$MINORS"); fi
           while IFS= read -r key; do  # one finding key per line, spaces inside
             if [[ -n "${key// }" ]]; then args+=(--accept "$key"); fi
           done <<<"$ACCEPT_FINDINGS"

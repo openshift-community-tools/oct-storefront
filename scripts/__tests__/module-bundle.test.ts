@@ -8,7 +8,20 @@ import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { checkModuleBundle, checkModuleImages, gitTagLookup, MAX_BUNDLE_BYTES, memo, moduleURLParts, readModuleURL, splitImage, TagLookup } from '../module-bundle';
+import {
+  bundleMinStorefront,
+  checkModuleBundle,
+  checkModuleImages,
+  gitTagLookup,
+  MAX_BUNDLE_BYTES,
+  memo,
+  minorRangeProblem,
+  moduleURLParts,
+  readModuleURL,
+  splitImage,
+  supportedMinors,
+  TagLookup,
+} from '../module-bundle';
 
 const sha = (t: string | Buffer) => createHash('sha256').update(t).digest('hex');
 const COMMIT = 'c'.repeat(40);
@@ -198,6 +211,47 @@ describe('checkModuleBundle', () => {
       'Deployment/runner: takes AUTH_MODE from ConfigMap/settings, whose keys an update resets; set it as an env var listed in communitytools.io/preserve-env',
     ]);
   });
+
+  // Admission objects (storefront 1.9.0): the apply engine's rule (src/utils/admission.ts).
+  const admission = (group: string) => `---
+apiVersion: v1
+kind: Namespace
+metadata: { name: oct-x }
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata: { name: widgets.example.io }
+spec: { group: example.io, names: { kind: Widget, plural: widgets }, scope: Namespaced, versions: [{ name: v1, served: true, storage: true }] }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: webhook, namespace: oct-x }
+spec: { ports: [{ port: 443 }], selector: { app: runner } }
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+metadata: { name: oct-x }
+webhooks:
+  - name: v.example.io
+    clientConfig: { service: { name: webhook, namespace: oct-x } }
+    rules: [{ apiGroups: ["${group}"], apiVersions: [v1], operations: [CREATE], resources: [widgets] }]
+    sideEffects: None
+    admissionReviewVersions: [v1]
+`;
+
+  it("accepts admission objects limited to the bundle's own CRDs from storefront 1.9.0, as the apply engine does", () => {
+    expect(checkModuleBundle(bundle({ extra: admission('example.io') }), '1.9.0')).toEqual([]);
+    expect(checkModuleBundle(bundle({ extra: admission('example.io') }), '1.8.1')).toEqual([
+      'kind ValidatingWebhookConfiguration needs versions[].minStorefront: "1.9.0" or newer',
+    ]);
+    // The rows need the release of the bundle's newest kind (render-module-bundle.sh and check-module print it).
+    expect(bundleMinStorefront(TEXT)).toBe('1.7.0');
+    expect(bundleMinStorefront(bundle({ extra: '---\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata: { name: x, namespace: oct-x }\n' }))).toBe('1.7.0');
+    expect(bundleMinStorefront(bundle({ extra: admission('example.io') }))).toBe('1.9.0');
+    expect(checkModuleBundle(bundle({ extra: admission('apps') }), '1.9.0')).toEqual([
+      "ValidatingWebhookConfiguration/oct-x: webhook v.example.io rules[0]: API group \"apps\" is not the group of a CustomResourceDefinition in this bundle; an admission object may check only the bundle's own resources",
+    ]);
+  });
 });
 
 describe('checkModuleImages', () => {
@@ -257,9 +311,52 @@ describe('checkModuleImages', () => {
     expect(checkModuleImages(TEXT, 'oct-x', row('4.21', { image: undefined }), registry(PUBLISHED)).errors[0]).toContain('the row has no image');
     expect(checkModuleImages(TEXT, 'oct-other', row('4.21'), registry(PUBLISHED)).errors[0]).toContain('no pinned plugin image');
   });
+
+  // A packaged upstream project (spec.upstream): the plugin is the upstream's image, with its tag.
+  const UP = `docker.io/upstream-org/console-plugin:v0.3.0@${D('e')}`;
+  const UPSTREAM_TEXT = bundle({ plugin: UP });
+  const UPSTREAM_TAGS = { ...PUBLISHED, 'docker.io/upstream-org/console-plugin:v0.3.0': D('e') };
+
+  it('upstream: the row names the plugin container\'s image pinned, whatever its registry, tag or version', () => {
+    for (const minor of ['4.21', '4.22']) {
+      expect(checkModuleImages(UPSTREAM_TEXT, 'oct-x', row(minor, { image: UP }), registry(UPSTREAM_TAGS), { upstream: true })).toEqual({ errors: [], unchecked: [] });
+    }
+    // Without spec.upstream the same bundle fails: not the tool's version or repository.
+    expect(checkModuleImages(UPSTREAM_TEXT, 'oct-x', row('4.22', { image: UP }), registry(UPSTREAM_TAGS)).errors).toContain(`the bundle's plugin image ${UP} is not version 1.3.0`);
+  });
+
+  it("upstream: is an error when the row's image is the tag alone or another image, or the plugin container isn't named plugin", () => {
+    const tagOnly = checkModuleImages(UPSTREAM_TEXT, 'oct-x', row('4.22', { image: 'docker.io/upstream-org/console-plugin:v0.3.0' }), registry(UPSTREAM_TAGS), { upstream: true });
+    expect(tagOnly.errors).toEqual([
+      `the row's image docker.io/upstream-org/console-plugin:v0.3.0 is not the bundle's plugin image ${UP}: a packaged upstream project's rows name the plugin's tag at its pinned digest, as the bundle has it`,
+    ]);
+    const unnamed = UPSTREAM_TEXT.replace('- name: plugin', '- name: console');
+    expect(checkModuleImages(unnamed, 'oct-x', row('4.22', { image: UP }), registry(UPSTREAM_TAGS), { upstream: true }).errors[0]).toContain('no pinned plugin image');
+  });
+
+  it('upstream: a moved upstream tag is caught like any pinned image', () => {
+    const moved = checkModuleImages(UPSTREAM_TEXT, 'oct-x', row('4.22', { image: UP }), registry({ ...UPSTREAM_TAGS, 'docker.io/upstream-org/console-plugin:v0.3.0': D('f') }), {
+      upstream: true,
+    });
+    expect(moved.errors).toEqual([`docker.io/upstream-org/console-plugin:v0.3.0 now resolves to ${D('f')}, not the pinned ${D('e')} (a published tag was overwritten)`]);
+  });
 });
 
 describe('helpers', () => {
+  it("supportedMinors: the catalog's minors within the tool's spec.minOpenShift/maxOpenShift", () => {
+    expect(supportedMinors(undefined)).toEqual(['4.21', '4.22']);
+    expect(supportedMinors({ minOpenShift: '4.21' })).toEqual(['4.21', '4.22']);
+    expect(supportedMinors({ minOpenShift: '4.22' })).toEqual(['4.22']);
+    expect(supportedMinors({ maxOpenShift: '4.21' })).toEqual(['4.21']);
+    expect(supportedMinors({ minOpenShift: '4.22.3', maxOpenShift: '4.22' })).toEqual(['4.22']);
+    expect(supportedMinors({ minOpenShift: '4.23' })).toEqual([]);
+    // A malformed range supports nothing (validate-catalog.sh refuses it too).
+    expect(supportedMinors({ minOpenShift: 'latest' })).toEqual([]);
+    expect(supportedMinors({ maxOpenShift: 'v4' })).toEqual([]);
+    expect(minorRangeProblem({ minOpenShift: 'latest', maxOpenShift: '4.22' })).toBe('spec.minOpenShift (latest) is not <major>.<minor>');
+    expect(minorRangeProblem({ minOpenShift: '4.21' })).toBe('');
+  });
+
   it('splitImage keeps a registry port out of the tag', () => {
     expect(splitImage(PLUGIN)).toEqual({ repo: `${Q}/oct-x`, tag: '1.3.0-ocp4.22', digest: D('a') });
     expect(splitImage('registry:5000/x')).toEqual({ repo: 'registry:5000/x', digest: undefined });

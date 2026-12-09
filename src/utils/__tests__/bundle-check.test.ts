@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync } from 'fs';
 import { describe, expect, it } from 'vitest';
-import { bundleBlocker, bundleHasCompanions, bundlePluginImage, bundleVersion, semverFromImage, storefrontBlocker } from '../bundle-check';
+import { bundleBlocker, bundleHasCompanions, bundlePluginImage, bundleVersion, pluginContainerImage, semverFromImage, storefrontBlocker } from '../bundle-check';
 import { CommunityTool, compatibleSemvers, findVersionForSemver, STOREFRONT_VERSION, ToolVersion } from '../catalog-types';
 import { parseToolList } from '../parse-tools';
 
@@ -153,5 +153,19 @@ describe('bundled catalog', () => {
         `X needs storefront 99.0.0 or newer (this is ${STOREFRONT_VERSION}). Update the storefront first.`,
       ]);
     });
+  });
+});
+
+describe('pluginContainerImage (a packaged upstream project\'s plugin)', () => {
+  const dep = (name: string, containers: string) =>
+    `---\napiVersion: apps/v1\nkind: Deployment\nmetadata: { name: ${name} }\nspec: { template: { spec: { containers: [${containers}] } } }\n`;
+  it('is the container named plugin in the one Deployment named after the plugin', () => {
+    expect(pluginContainerImage(dep('chronos', '{ name: plugin, image: "docker.io/u/p:v1" }, { name: x, image: "docker.io/u/x:v1" }'), 'chronos')).toBe('docker.io/u/p:v1');
+  });
+  it('is empty without a container named plugin (no fallback), or when it is ambiguous', () => {
+    expect(pluginContainerImage(dep('chronos', '{ name: console, image: "docker.io/u/p:v1" }'), 'chronos')).toBe('');
+    expect(pluginContainerImage(dep('chronos', '{ name: plugin, image: a:1 }') + dep('chronos', '{ name: plugin, image: b:1 }'), 'chronos')).toBe('');
+    expect(pluginContainerImage(dep('chronos', '{ name: plugin, image: a:1 }, { name: plugin, image: b:1 }'), 'chronos')).toBe('');
+    expect(pluginContainerImage(dep('other', '{ name: plugin, image: a:1 }'), 'chronos')).toBe('');
   });
 });

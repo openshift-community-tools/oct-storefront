@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { CommunityTool, openshiftList, pickToolVersion, ToolVersion } from '../catalog-types';
-import { mergePublicIntoTool, parseToolList, toCommunityYaml } from '../parse-tools';
+import { mergePublicIntoTool, parseToolList, parseUpstream, toCommunityYaml, toolFromPublic } from '../parse-tools';
 
 const RAW = 'https://raw.githubusercontent.com/openshift-community-tools/oct-storefront';
 const tool = (name: string, versions: ToolVersion[]): CommunityTool => ({
@@ -163,5 +163,66 @@ describe('mergePublicIntoTool: deployURL and deploySHA256 are one pair (P1-E)', 
       ['1.0.0', A, SHA_A],
       ['0.9.0', undefined, undefined],
     ]);
+  });
+});
+
+describe('spec.upstream (packaged upstream projects)', () => {
+  const UP = { git: 'https://github.com/upstream-org/project', author: 'Jane Doe', issues: 'https://github.com/upstream-org/project/issues' };
+  const doc = (upstream: string) => `apiVersion: communitytools.io/v1alpha1
+kind: CommunityTool
+metadata: { name: oct-up }
+spec:
+  displayName: Up
+  consolePlugin: up
+${upstream}  versions: [{ version: "0.1.0", openshift: ["4.22"], image: "quay.io/u/p:v1@sha256:${'a'.repeat(64)}" }]
+`;
+
+  it('parses git, author and issues, and writes them back to the cache unchanged', () => {
+    const [tool] = parseToolList(doc(`  upstream: { git: "${UP.git}", author: " Jane Doe ", issues: "${UP.issues}" }\n`), 'community');
+    expect(tool.spec.upstream).toEqual(UP);
+    const [again] = parseToolList(toCommunityYaml([tool]), 'community');
+    expect(again.spec.upstream).toEqual(UP);
+    expect(parseToolList(doc(''), 'community')[0].spec.upstream).toBeUndefined();
+  });
+
+  it('drops a block with a URL that is not https (or has credentials), an empty author, or missing fields, with a warning', () => {
+    for (const bad of [
+      { ...UP, issues: 'javascript:alert(1)' },
+      { ...UP, git: 'http://github.com/upstream-org/project' },
+      { ...UP, issues: 'https://user:secret@example.com/issues' },
+      { ...UP, author: '  ' },
+      { ...UP, author: 'x'.repeat(101) },
+      { git: UP.git, author: UP.author },
+      'https://github.com/upstream-org/project',
+      // Bidi overrides and isolates, zero-width and other invisible format characters, controls.
+      { ...UP, author: 'Jane \u202eeoD' },
+      { ...UP, author: 'Jane\u2066 Doe\u2069' },
+      { ...UP, author: 'Ja\u200bne Doe' },
+      { ...UP, author: 'Jane\u00adDoe' },
+      { ...UP, author: 'Jane Doe\udb40\udc41' },
+      { ...UP, author: 'Jane\u0085Doe' },
+    ]) {
+      const warnings: string[] = [];
+      expect(parseUpstream(bad, warnings)).toBeUndefined();
+      expect(warnings).toEqual([expect.stringContaining('spec.upstream needs git and issues as https URLs and a non-empty author')]);
+    }
+    expect(parseUpstream(undefined)).toBeUndefined();
+  });
+
+  it('counts the author\'s length in code points, as validate-catalog.sh does', () => {
+    const emoji = '\ud83d\ude00';
+    expect(parseUpstream({ ...UP, author: emoji.repeat(100) })?.author).toBe(emoji.repeat(100));
+    expect(parseUpstream({ ...UP, author: emoji.repeat(101) })).toBeUndefined();
+    expect(parseUpstream({ ...UP, author: 'Zoë Ñúñez (日本)' })?.author).toBe('Zoë Ñúñez (日本)');
+  });
+
+  it('takes a valid public spec.upstream, keeps the bundled one when the API has none or an invalid one', () => {
+    const [bundled] = parseToolList(doc(`  upstream: { git: "${UP.git}", author: "${UP.author}", issues: "${UP.issues}" }\n`), 'community');
+    const other = { ...UP, author: 'J. Doe' };
+    expect(mergePublicIntoTool(bundled, { id: 'oct-up', upstream: other }).spec.upstream).toEqual(other);
+    expect(mergePublicIntoTool(bundled, { id: 'oct-up' }).spec.upstream).toEqual(UP);
+    expect(mergePublicIntoTool(bundled, { id: 'oct-up', upstream: { ...UP, issues: 'javascript:x' } }).spec.upstream).toEqual(UP);
+    expect(toolFromPublic({ id: 'oct-up', upstream: UP })?.spec.upstream).toEqual(UP);
+    expect(toolFromPublic({ id: 'oct-up', upstream: { ...UP, git: 'ftp://x' } })?.spec.upstream).toBeUndefined();
   });
 });

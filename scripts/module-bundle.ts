@@ -22,8 +22,9 @@ import { execFileSync } from 'child_process';
 import { createHash } from 'crypto';
 import { existsSync, readFileSync } from 'fs';
 import { join } from 'path';
-import { bundlePluginImage, semverFromImage } from '../src/utils/bundle-check';
-import { compareSemver, imageForRow, openshiftList, ToolVersion } from '../src/utils/catalog-types';
+import { admissionProblems } from '../src/utils/admission';
+import { bundlePluginImage, pluginContainerImage, semverFromImage } from '../src/utils/bundle-check';
+import { CommunityToolSpec, compareSemver, imageForRow, openshiftList, ToolVersion } from '../src/utils/catalog-types';
 import { KIND_MODELS, KIND_SINCE } from '../src/utils/k8s-models';
 import { deriveProfile, isProtectedNamespace, parseBundle } from '../src/utils/security-profile';
 
@@ -33,6 +34,41 @@ export const MODULE_MIN_STOREFRONT = '1.7.0';
 export const MAX_BUNDLE_BYTES = 2 << 20;
 /** The first line render-module-bundle.sh --preview writes. */
 export const PREVIEW_HEADER = '# PREVIEW';
+/**
+ * The OpenShift minors the catalog supports: OCP_MINORS in validate-catalog.sh and
+ * SUPPORTED in render-module-bundle.sh.
+ */
+export const CATALOG_MINORS = ['4.21', '4.22'];
+
+const MINOR = /^(\d+)\.(\d+)/;
+const minorKey = (m: string) => (MINOR.exec(String(m).trim()) || []).slice(1, 3).map((n) => parseInt(n, 10));
+const minorCmp = (a: string, b: string) => {
+  const [am, ai] = minorKey(a);
+  const [bm, bi] = minorKey(b);
+  return am !== bm ? am - bm : ai - bi;
+};
+
+/**
+ * What is wrong with a tool's spec.minOpenShift / spec.maxOpenShift, or '': each, when
+ * set, must start with <major>.<minor> (as validate-catalog.sh reads it).
+ */
+export function minorRangeProblem(spec?: Pick<CommunityToolSpec, 'minOpenShift' | 'maxOpenShift'>): string {
+  const bad = (['minOpenShift', 'maxOpenShift'] as const).filter((k) => spec?.[k] && !MINOR.test(String(spec[k]).trim()));
+  return bad.length ? `spec.${bad.join(' and spec.')} (${bad.map((k) => spec![k]).join(', ')}) is not <major>.<minor>` : '';
+}
+
+/**
+ * The catalog minors a tool supports: CATALOG_MINORS within its spec.minOpenShift and
+ * spec.maxOpenShift (both optional; without them, every catalog minor). A release needs
+ * rows and images for exactly these (validate-catalog.sh checks the same). None when the
+ * range is malformed (minorRangeProblem).
+ */
+export function supportedMinors(spec?: Pick<CommunityToolSpec, 'minOpenShift' | 'maxOpenShift'>): string[] {
+  if (minorRangeProblem(spec)) return [];
+  return CATALOG_MINORS.filter(
+    (m) => (!spec?.minOpenShift || minorCmp(m, spec.minOpenShift) >= 0) && (!spec?.maxOpenShift || minorCmp(m, spec.maxOpenShift) <= 0),
+  );
+}
 const ORG = 'openshift-community-tools';
 const PRESERVE_ENV = 'communitytools.io/preserve-env';
 const TRIGGERS = 'image.openshift.io/triggers';
@@ -189,6 +225,20 @@ export function readModuleURL(
 
 type Obj = Record<string, any>;
 
+/**
+ * The minStorefront a module bundle's rows need: MODULE_MIN_STOREFRONT, or the release that
+ * first applies a newer kind the bundle has (KIND_SINCE: admission objects need 1.9.0). The
+ * render script and check-module print it in the rows.
+ */
+export function bundleMinStorefront(text: string): string {
+  let min = MODULE_MIN_STOREFRONT;
+  for (const d of parseBundle(text)) {
+    const since = has(KIND_SINCE, String(d.kind)) ? KIND_SINCE[String(d.kind)] : '';
+    if (since && compareSemver(since, min) > 0) min = since;
+  }
+  return min;
+}
+
 /** Every container and init container of a pod template in the bundle. */
 function podContainers(doc: Obj): Obj[] {
   const spec = doc.spec?.template?.spec || doc.spec?.jobTemplate?.spec?.template?.spec || (doc.kind === 'Pod' ? doc.spec : undefined);
@@ -208,7 +258,8 @@ function namesRegistry(ref: string): boolean {
  * keeps the version readable) and never replaced by an image trigger; no Namespace with a
  * platform or storefront name (isProtectedNamespace); AUTH_MODE kept on
  * update (an env var listed in communitytools.io/preserve-env, not a ConfigMap key the
- * bundle resets). With `sources`, `text` is the module's deploy/ manifests joined, before
+ * bundle resets); admission objects that check only the bundle's own CRDs, through its own
+ * Services (admissionProblems, the rule the apply engine enforces). With `sources`, `text` is the module's deploy/ manifests joined, before
  * rendering (scripts/check-module.ts): images must then be registry/repo:tag, as the
  * render script wants them, instead of pinned.
  */
@@ -233,6 +284,7 @@ export function checkModuleBundle(text: string, minStorefront?: string, opts: { 
     } else if (!PINNED.test(img.ref)) errors.push(`${img.workload}: image ${img.ref} is not pinned as repo:tag@sha256:<digest> (render the bundle with scripts/render-module-bundle.sh)`);
     else if (!namesRegistry(img.ref)) errors.push(`${img.workload}: image ${img.ref} doesn't name its registry (write quay.io/..., docker.io/...)`);
   }
+  errors.push(...admissionProblems(docs));
   for (const d of docs.filter((x) => x.kind === 'Namespace' && isProtectedNamespace(String(x.metadata?.name || '')))) {
     errors.push(`Namespace ${d.metadata?.name} is the platform's or the storefront's: a module never creates or owns one (use its own namespace)`);
   }
@@ -267,12 +319,21 @@ export function checkModuleBundle(text: string, minStorefront?: string, opts: { 
  * be the row's image as written and resolve to the bundle's plugin digest, and the bundle's
  * plugin must be the row's version. `errors` are mismatches; `unchecked` are lookups that
  * failed (an image that isn't public, a missing tag, no network, no skopeo), which fail --strict.
+ *
+ * With `upstream` (a tool with spec.upstream, a packaged upstream project), the plugin is
+ * the image of the container named plugin in the Deployment named `pluginName` (its
+ * repository isn't named after the tool, and its tag is the upstream's), and the row's
+ * image must be exactly that pinned reference (tag@sha256): imageForRow keeps a digest
+ * reference as it is, so storefront 1.7 runs the bundle's build, and the tag's digest is
+ * checked with the other pinned images. Its tag needn't be <semver>-ocp<minor> or the
+ * row's version (the row's version is the OCT packaging release).
  */
 export function checkModuleImages(
   text: string,
   pluginName: string,
   row: Partial<Pick<ToolVersion, 'version' | 'openshift' | 'image'>>,
   resolve: Resolve,
+  opts: { upstream?: boolean } = {},
 ): { errors: string[]; unchecked: string[] } {
   const errors: string[] = [];
   const unchecked: string[] = [];
@@ -290,11 +351,19 @@ export function checkModuleImages(
     const now = lookup(`${repo}:${tag}`);
     if (now && now !== digest) errors.push(`${repo}:${tag} now resolves to ${now}, not the pinned ${digest} (a published tag was overwritten)`);
   }
-  const plugin = bundlePluginImage(text, pluginName);
+  const plugin = opts.upstream ? pluginContainerImage(text, pluginName) : bundlePluginImage(text, pluginName);
   const { repo, digest } = splitImage(plugin);
   if (!PINNED.test(plugin)) {
     errors.push(`no pinned plugin image: the bundle needs a Deployment ${pluginName} whose plugin container is pinned by digest`);
     return { errors, unchecked };
+  }
+  if (opts.upstream) {
+    if (row.image !== plugin) {
+      errors.push(
+        `the row's image ${row.image || '(none)'} is not the bundle's plugin image ${plugin}: a packaged upstream project's rows name the plugin's tag at its pinned digest, as the bundle has it`,
+      );
+    } else if (!openshiftList(row as ToolVersion).length) errors.push('the row lists no OpenShift minor');
+    return { errors: [...new Set(errors)], unchecked: [...new Set(unchecked)] };
   }
   if (semverFromImage(plugin) !== row.version) errors.push(`the bundle's plugin image ${plugin} is not version ${row.version}`);
   if (!row.image) {

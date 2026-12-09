@@ -12,6 +12,7 @@ import {
   ToolCategory,
   ToolSource,
   ToolVersion,
+  UpstreamProject,
   openshiftList,
   versionMatchesCluster,
 } from './catalog-types';
@@ -54,6 +55,52 @@ function readValidatedOn(raw: Record<string, unknown>): string[] {
   const fromVersions = asVersions(raw.versions).flatMap((v) => openshiftList(v));
   if (fromVersions.length) return fromVersions;
   return asStringList(compatibility.openshift);
+}
+
+/** An https URL with a host and no credentials (what a catalog link may be). */
+export function isHttpsUrl(v: string): boolean {
+  try {
+    const u = new URL(v);
+    return u.protocol === 'https:' && Boolean(u.hostname) && !u.username && !u.password;
+  } catch {
+    return false;
+  }
+}
+
+/** Longest spec.upstream.author the storefront shows, in code points (as validate-catalog.sh counts). */
+export const UPSTREAM_AUTHOR_MAX = 100;
+
+/**
+ * Characters a displayed name may not contain: controls (C0, DEL, C1) and invisible format
+ * characters (soft hyphen, Arabic and Syriac format marks, the Mongolian vowel separator,
+ * zero-width characters, bidi embeddings, overrides and isolates, word joiners, the BOM,
+ * interlinear annotation, and tag characters), which can disguise or reorder what a tile
+ * shows. validate-catalog.sh refuses the same set.
+ */
+const HIDDEN_CHARS = /[\u0000-\u001f\u007f-\u009f\u00ad\u0600-\u0605\u061c\u06dd\u070f\u0890\u0891\u08e2\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb]|\udb40[\udc01\udc20-\udc7f]/;
+
+/** Length in code points (a character outside the BMP counts once). */
+const codePoints = (s: string) => s.replace(/[\ud800-\udbff][\udc00-\udfff]/g, '_').length;
+
+/**
+ * spec.upstream: `{ git, author, issues }`, all required, the URLs https. Anything else
+ * is dropped (with a warning): the tile links to `issues`, so a bad value must never
+ * reach it. scripts/validate-catalog.sh fails the catalog on the same rules.
+ */
+export function parseUpstream(v: unknown, warnings?: string[]): UpstreamProject | undefined {
+  if (v == null) return undefined;
+  const o = v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
+  const git = asString(o?.git);
+  const author = asString(o?.author);
+  const issues = asString(o?.issues);
+  const authorOk = author.length > 0 && codePoints(author) <= UPSTREAM_AUTHOR_MAX && !HIDDEN_CHARS.test(author);
+  if (!o || !isHttpsUrl(git) || !isHttpsUrl(issues) || !authorOk) {
+    warnings?.push(
+      `spec.upstream needs git and issues as https URLs and a non-empty author (at most ${UPSTREAM_AUTHOR_MAX} characters, no control or invisible formatting characters); ignored.`,
+    );
+    return undefined;
+  }
+  return { git, author, issues };
 }
 
 function asChannels(v: unknown): Record<string, Record<string, unknown>> | undefined {
@@ -119,6 +166,7 @@ export function specFromUnknown(
     channels: asChannels(raw.channels),
     versions: versions.length ? versions : undefined,
     security: parseSecurity(raw.security, warnings),
+    upstream: parseUpstream(raw.upstream, warnings),
   };
 }
 
@@ -243,6 +291,9 @@ export function mergePublicIntoTool(
   // A public declaration replaces the bundled one; without one, the bundled stays.
   const publicSecurity = parseSecurity(ext.security);
   if (publicSecurity) spec.security = publicSecurity;
+  // Likewise spec.upstream (an API that doesn't carry it keeps the bundled one).
+  const publicUpstream = parseUpstream(ext.upstream);
+  if (publicUpstream) spec.upstream = publicUpstream;
   if (ext.versions?.length) {
     // Public rows replace the bundled rows of the same version and OpenShift minor; keep
     // a bundled manifest, minStorefront and security when the public row for the same
@@ -333,6 +384,7 @@ export function toolFromPublic(ext: PublicCatalogExtension): CommunityTool | nul
       storageClassName: ext.storageClassName,
       versions: asVersions(ext.versions),
       security: parseSecurity(ext.security),
+      upstream: parseUpstream(ext.upstream),
     },
   };
 }
@@ -374,6 +426,7 @@ export function toCommunityYaml(tools: CommunityTool[]): string {
         spec.channels = Object.fromEntries(Object.keys(s.channels).map((name) => [name, {}]));
       }
       if (s.security) spec.security = securityToJson(s.security);
+      if (s.upstream) spec.upstream = { git: str(s.upstream.git), author: str(s.upstream.author), issues: str(s.upstream.issues) };
       if (s.versions?.length) {
         spec.versions = s.versions.map((ver) => {
           const row: Record<string, unknown> = {};

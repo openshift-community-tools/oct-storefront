@@ -36,6 +36,19 @@ export function bundlePluginImage(yaml: string, pluginName: string): string {
   return (containers.find((c) => c.name === 'plugin') || containers[0])?.image || '';
 }
 
+/**
+ * The image of the container named `plugin` in the one Deployment named after the plugin,
+ * or '' (none, or more than one of either: ambiguous). How a packaged upstream project's
+ * plugin image is found (its repository isn't named after the tool): no fallback to another
+ * container, as render-module-bundle.sh --upstream.
+ */
+export function pluginContainerImage(yaml: string, pluginName: string): string {
+  const deps = bundleDocs(yaml).filter((d) => d.kind === 'Deployment' && d.metadata?.name === pluginName);
+  if (deps.length !== 1) return '';
+  const plugins = (deps[0].spec?.template?.spec?.containers || []).filter((c) => c?.name === 'plugin');
+  return plugins.length === 1 ? plugins[0].image || '' : '';
+}
+
 /** Semver of the plugin image in a deploy bundle. */
 export function bundleVersion(yaml: string, pluginName: string): string | undefined {
   const image = bundlePluginImage(yaml, pluginName);

@@ -4,7 +4,11 @@
  * policy pack (deploy/policy/vap). No cluster calls here; see loadPolicyView()
  * in catalog-actions.ts.
  */
+import { ADMISSION_PACK_LABEL, ADMISSION_PACK_NAMES } from './admission';
 import { DEFAULT_POLICY, Policy, ToolOverride } from './policy';
+
+/** EXTENSION_LABEL in apply-yaml.ts (not imported here: that module loads the console SDK). */
+const EXTENSION_LABEL_KEY = 'communitytools.io/extension';
 
 /** Top-level settings shown on the page, in the order of community-tools-policy.yaml. */
 export const SETTING_KEYS = [
@@ -77,21 +81,25 @@ export function backendRows(policy: Policy): BackendRow[] {
 
 // ---- Admission policy pack ------------------------------------------------
 
-export const ADMISSION_POLICIES = [
-  'oct-no-broad-role-bindings',
-  'oct-scc-role-bindings',
-  'oct-image-rules',
-  'oct-route-approval',
-  'oct-scc-changes',
-  'oct-protect-security-config',
-] as const;
+/** The pack's policies (each bound by a binding of the same name); bundles may not take these names. */
+export const ADMISSION_POLICIES = ADMISSION_PACK_NAMES;
 export const ADMISSION_PARAMS_CONFIGMAP = 'oct-admission-params';
 
 export type BindingMode = 'enforce' | 'warn' | 'audit' | 'missing';
 /** Overall: unknown = the user can't list bindings; partial = some policies missing. */
 export type AdmissionState = 'unknown' | 'not-installed' | 'partial' | 'warn' | 'enforce' | 'audit' | 'mixed';
 
-export type AdmissionBinding = { policyName: string; validationActions: string[] };
+export type AdmissionBinding = { policyName: string; validationActions: string[]; labels?: Record<string, string> };
+
+/**
+ * A binding of the pack: it carries the pack's label (app.kubernetes.io/part-of:
+ * oct-storefront) and no extension label. A tool's own binding of a pack policy's name
+ * (the storefront refuses those names in bundles, but one could be created by hand) never
+ * makes the pack look installed.
+ */
+export function isPackBinding(b: AdmissionBinding): boolean {
+  return b.labels?.[ADMISSION_PACK_LABEL.key] === ADMISSION_PACK_LABEL.value && !b.labels?.[EXTENSION_LABEL_KEY];
+}
 
 export type AdmissionStatus = {
   state: AdmissionState;
@@ -110,9 +118,10 @@ export function admissionStatus(bindings: AdmissionBinding[] | null): AdmissionS
   if (bindings == null) {
     return { state: 'unknown', policies: ADMISSION_POLICIES.map((name) => ({ name, mode: 'missing' as BindingMode })) };
   }
+  const pack = bindings.filter(isPackBinding);
   const policies = ADMISSION_POLICIES.map((name) => ({
     name,
-    mode: bindingMode(bindings.find((b) => b.policyName === name)?.validationActions),
+    mode: bindingMode(pack.find((b) => b.policyName === name)?.validationActions),
   }));
   const present = policies.filter((p) => p.mode !== 'missing');
   let state: AdmissionState;

@@ -31,6 +31,8 @@ export type ReviewModel = {
   namespacedRules: ReviewRule[];
   privileged: string[];
   network: string[];
+  /** Admission objects (webhook configurations, policies, bindings) and what they check. */
+  admission: string[];
   images: Array<{ ref: string; note: string }>;
   findings: ProfileFinding[];
   rbacAdded: string[];
@@ -124,6 +126,13 @@ export function buildReview(input: {
   if (profile.networkPolicies.length) network.push(`NetworkPolicy: ${profile.networkPolicies.join(', ')}`);
   (declared?.network?.egress || []).forEach((e) => network.push(`Declared outbound access to ${e.host}${e.why ? `: ${e.why}` : ''}`));
 
+  // Admission objects check only the tool's own CRDs; one that doesn't is refused (admission.ts).
+  const admission = (profile.admission || []).map((a) =>
+    a.ok
+      ? `${a.object}: ${a.kind === 'MutatingWebhookConfiguration' ? 'can change and check' : 'checks'} requests for ${a.checks.join(', ') || 'no resources'} (the tool's own resources)${a.via ? `, through ${a.via}` : ''}`
+      : `${a.object}: can't be installed: ${(a.problems || []).join('; ') || "it checks more than the tool's own resources"}`,
+  );
+
   const kinds = Object.keys(profile.kinds)
     .sort()
     .map((k) => `${profile.kinds[k]} × ${k}`);
@@ -149,6 +158,7 @@ export function buildReview(input: {
     namespacedRules: profile.namespacedRules.map(toRule),
     privileged,
     network,
+    admission,
     images: profile.images.map((i) => ({ ref: i.ref, note: imageNote(i) })),
     // Highest severity first; original order within a severity.
     findings: profile.findings

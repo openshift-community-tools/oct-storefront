@@ -10,11 +10,25 @@ export const CACHE_CONFIGMAP = 'community-tools-cache';
 export const EXTERNAL_CONFIGMAP = 'community-tools-external';
 export const PLUGIN_ID = 'oct-storefront';
 /** Running storefront version — single source of truth. Must match package.json consolePlugin.version. */
-export const STOREFRONT_VERSION = '1.8.1';
+export const STOREFRONT_VERSION = '1.9.0';
 export const CATALOG_PROXY = '/api/proxy/plugin/oct-storefront/catalog-service';
 export const DEFAULT_CHANNEL = 'stable';
 
 export type ToolCategory = 'compute' | 'storage' | 'network' | 'management';
+
+/**
+ * A packaged upstream project (spec.upstream): the code lives in its author's repository,
+ * and an OCT packaging repository releases it as a module-owned bundle. Every field is
+ * required; URLs are https (parseUpstream drops the block otherwise).
+ */
+export type UpstreamProject = {
+  /** The upstream project's repository. */
+  git: string;
+  /** Who wrote it, as the tile shows it ("by <author>"). */
+  author: string;
+  /** Where users report bugs (the tile's "Report an issue" link). */
+  issues: string;
+};
 export type ToolSource = 'community' | 'external';
 export type CatalogSort = 'name' | 'downloads' | 'rating';
 
@@ -67,6 +81,12 @@ export type CommunityToolSpec = {
    * derives the real profile from the manifests. Missing means "Not declared".
    */
   security?: SecuritySpec;
+  /**
+   * Set for a packaged upstream project: its rows' plugin image is the upstream's own,
+   * named by the `plugin` container of the Deployment named after consolePlugin and
+   * pinned by digest in the row (docs/extension-standard.md, "Packaged upstream projects").
+   */
+  upstream?: UpstreamProject;
   /**
    * In memory only, never serialized: set when the catalog is read if the tool is
    * not in this storefront's bundled catalog (it came only from the public API).
@@ -156,6 +176,8 @@ export type PublicCatalogExtension = {
   versions?: ToolVersion[];
   /** Raw declaration from the API; parsed with parseSecurity before use. */
   security?: unknown;
+  /** Raw spec.upstream from the API; parsed with parseUpstream before use. */
+  upstream?: unknown;
   downloads?: number;
   rating?: { average?: number; count?: number };
 };

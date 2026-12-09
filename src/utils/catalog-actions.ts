@@ -65,6 +65,7 @@ import {
   toCommunityYaml,
   toolFromPublic,
 } from './parse-tools';
+import { ADMISSION_KINDS, admissionProblems, admissionTargetCrds } from './admission';
 import {
   applyYaml,
   applyVersionImage,
@@ -285,7 +286,7 @@ export async function loadPolicyView(): Promise<PolicyView> {
       queryParams: {},
     }).then(
       (items) =>
-        items.map((b) => ({ policyName: b.spec?.policyName || '', validationActions: b.spec?.validationActions || [] })),
+        items.map((b) => ({ policyName: b.spec?.policyName || '', validationActions: b.spec?.validationActions || [], labels: b.metadata?.labels || {} })),
       () => null,
     ),
     k8sGet({ model: ConfigMapModel, name: ADMISSION_PARAMS_CONFIGMAP, ns: STOREFRONT_NS }).then(
@@ -1047,6 +1048,9 @@ export type OwnershipReport = {
 /**
  * Who owns the bundle's objects that already exist:
  * - labelled as another tool's: a conflict, the install is refused;
+ * - an admission object without this tool's label: a conflict too, even for an installed
+ *   tool (a platform webhook configuration or the admission pack's binding of the same
+ *   name would be replaced, switching its checks off);
  * - unlabelled and cluster-scoped, or outside the tool's own namespace: shown on the
  *   review screen (the install takes them over);
  * - unlabelled in the tool's own namespace, or any unlabelled object of a tool that is
@@ -1072,6 +1076,12 @@ export function ownershipReport(objects: LiveObject[], toolId: string, installed
       report.conflicts.push(
         `${objectText(o.doc)} already exists and belongs to another tool (${EXTENSION_LABEL}: ${owner}). Installing this would take it over.`,
       );
+    } else if (classes[i] === 'unlabelled' && ADMISSION_KINDS.includes(kind)) {
+      // No "label it" hint: following it would hand someone else's admission object (a
+      // platform webhook configuration, the admission pack's binding) to the tool.
+      report.conflicts.push(
+        `${objectText(o.doc)} already exists and isn't labelled as this tool's. A tool never takes over an existing admission object: give it a name of its own.`,
+      );
     } else if (classes[i] === 'unlabelled' && !installed) {
       const ns = modelForKind(kind)?.namespaced ? o.doc.metadata?.namespace : undefined;
       const inOwnNamespace = !!ns && bundleNamespaces.has(ns) && !report.foreignNamespaces.includes(ns);
@@ -1081,8 +1091,12 @@ export function ownershipReport(objects: LiveObject[], toolId: string, installed
   return report;
 }
 
-/** Kinds checked for objects an update leaves behind. */
-const LEFT_IN_PLACE_KINDS = ['ClusterRole', 'ClusterRoleBinding', 'Role', 'RoleBinding', 'Deployment', 'Service', 'Route', 'NetworkPolicy'];
+/**
+ * Kinds checked for objects an update leaves behind. Admission objects too: a dropped
+ * webhook keeps intercepting the tool's resources (with failurePolicy Fail, refusing them
+ * once its Service is gone) until someone deletes it.
+ */
+const LEFT_IN_PLACE_KINDS = ['ClusterRole', 'ClusterRoleBinding', 'Role', 'RoleBinding', 'Deployment', 'Service', 'Route', 'NetworkPolicy', ...ADMISSION_KINDS];
 
 /** Objects labelled as the tool's, in every namespace, of LEFT_IN_PLACE_KINDS. */
 async function listLabelled(toolId: string): Promise<K8sResourceCommon[]> {
@@ -1285,6 +1299,23 @@ export async function prepareInstall(
       `The cluster policy (publicCatalog: ${policy.publicCatalog}) removed this version's install manifests, and the storefront doesn't generate replacements. Install a version from the storefront's bundled catalog, or ask a cluster admin to set publicCatalog: full.`,
     );
   }
+  // The apply engine refuses these too, before applying anything (applyYaml).
+  for (const p of admissionProblems(docs)) {
+    problems.push(`${p}. Admission objects may check only the tool's own CustomResourceDefinitions.`);
+  }
+  // The CRDs those admission objects (or a conversion webhook) use must be the tool's on the
+  // cluster: not there yet, or labelled for it. applyYaml re-checks before the first write.
+  for (const name of admissionTargetCrds(docs)) {
+    const o = objects.find((x) => x.doc.kind === 'CustomResourceDefinition' && x.doc.metadata?.name === name);
+    if (o?.error) {
+      problems.push(`Couldn't read CustomResourceDefinition/${name}, which this tool's admission objects or conversion webhook use, to check it isn't another tool's: ${o.error}`);
+    } else if (o?.live && classifyOwnership(o.live, tool.metadata.name) === 'unlabelled') {
+      // One labelled for another tool is already a conflict (ownershipReport).
+      problems.push(
+        `CustomResourceDefinition/${name} already exists and isn't labelled as this tool's. This tool's admission objects or conversion webhook would check resources it doesn't own, so it can't be installed here.`,
+      );
+    }
+  }
   const missing = await missingNamespaces(docs);
   if (missing.length) {
     problems.push(
@@ -1303,6 +1334,7 @@ export async function prepareInstall(
     unverifiedRow,
     rbacAdded: rbacChanges.map((r) => ({ role: r.role, added: r.added })),
     rbacCompareError,
+    upstream: Boolean(tool.spec.upstream),
   });
   // Taking over objects that aren't this tool's is always shown, whatever the policy.
   if (ownership.unlabelled.length && !decision.review) decision = { ...decision, review: true };

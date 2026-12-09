@@ -15,7 +15,7 @@
  */
 import { load } from 'js-yaml';
 import { PLUGIN_ID } from './catalog-types';
-import { levelRank, SECURITY_LEVELS, SecurityLevel, SecurityProfile } from './security-profile';
+import { imageRegistry, levelRank, SECURITY_LEVELS, SecurityLevel, SecurityProfile } from './security-profile';
 import type { SecuritySpec } from './security-spec';
 
 export const POLICY_CONFIGMAP = 'community-tools-policy';
@@ -226,6 +226,8 @@ export type InstallContext = {
   rbacAdded?: { role: string; added: string[] }[];
   /** Set when the cluster's current RBAC couldn't be read, so rbacAdded is unknown. */
   rbacCompareError?: string;
+  /** A packaged upstream project (spec.upstream): it runs the upstream's own images. */
+  upstream?: boolean;
 };
 
 export type Reason = {
@@ -249,6 +251,13 @@ const GATE_RANK: Record<Gate, number> = { allow: 0, warn: 1, review: 2, block: 3
 function hostOf(url: string): string {
   const m = url.trim().match(/^[a-z][a-z0-9+.-]*:\/\/([^/?#:]+)/i);
   return m ? m[1].toLowerCase() : '';
+}
+
+/** What allowedRegistries would need for `ref`: its repository without the image name (`quay.io/org`), or the registry. */
+function registryPrefix(ref: string): string {
+  const name = ref.split('@')[0].replace(/:[^/:]+$/, '');
+  const parts = name.split('/');
+  return parts.length > 1 ? parts.slice(0, -1).join('/') : imageRegistry(ref);
 }
 
 function registryAllowed(ref: string, allowed: string[]): boolean {
@@ -287,7 +296,18 @@ export function evaluate(basePolicy: Policy, ctx: InstallContext): Decision {
   }
   if (policy.allowedRegistries.length) {
     const bad = profile.images.filter((i) => !registryAllowed(i.ref, policy.allowedRegistries));
-    if (bad.length) add('registry', 'block', `Images from registries not on the allowed list: ${bad.map((i) => i.ref).join(', ')}.`);
+    if (bad.length) {
+      const prefixes = Array.from(new Set(bad.map((i) => registryPrefix(i.ref))));
+      // A per-tool list replaces the global one for that tool (effectivePolicy), so it must name every registry the tool uses.
+      const all = Array.from(new Set(profile.images.map((i) => registryPrefix(i.ref))));
+      add(
+        'registry',
+        'block',
+        `Images from registries not on the allowed list: ${bad.map((i) => i.ref).join(', ')}.` +
+          (ctx.upstream ? " This tool is packaged from an upstream project and runs the upstream's own images." : '') +
+          ` To install it, a cluster admin adds ${prefixes.join(', ')} to allowedRegistries in the cluster policy, or sets perTool.${ctx.toolId}.allowedRegistries to [${all.join(', ')}] for this tool only (a per-tool list replaces the global one).`,
+      );
+    }
   }
   if (policy.requireDigest === 'all' || (policy.requireDigest === 'community' && !external)) {
     const unpinned = profile.images.filter((i) => !i.digest);

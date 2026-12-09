@@ -20,6 +20,9 @@ trusted code. Keep what it can do small and say why it needs it. Reference:
 - Ask for the least RBAC that works. Prefer a Role in the tool's namespace over a
   ClusterRole. No `*` verbs, resources or API groups. No `escalate`, `bind`,
   `impersonate`, cluster-wide Secret reads, or bindings to cluster-admin/admin/edit.
+- Webhooks and admission policies (storefront 1.9.0 and later) only for the tool's own
+  CRDs: every rule names their groups and resources, a webhook calls a Service of the
+  bundle in the tool's namespace with `sideEffects: None`. The storefront refuses anything else.
 - Objects created at runtime outside the tool's own namespace, cluster-scoped objects (an
   SCC, a Namespace) and RBAC grants must be declared in
   `spec.security.privileged.runtimeCreates` with how they are cleaned up. Objects in the

@@ -81,6 +81,21 @@ OCT adds a **Community Tools** section to the OpenShift Console. A cluster admin
   3. **The steps that need the organization's access** are done by a maintainer, or by you where you have been given it: merging into and pushing the `v*` tag to the organization's repository (write access), pushing release images to `quay.io/openshift-community-tools`, and merging the catalog pull request. You open the catalog pull request from your fork of oct-storefront.
   4. **Render the real bundle and tag only once the repository is in the organization,** since the rows always point at `github.com/openshift-community-tools/<repo>`. The first release there switches `deploy/` to the `quay.io/openshift-community-tools` images.
 
+### Packaged upstream projects
+
+A project whose code stays in its author's repository can still be offered through OCT, as a **packaged upstream project**. The author keeps developing it where it is. A **packaging repository** in `openshift-community-tools` (named `oct-<name>`, like any tool) pins the upstream at a fixed commit (for example as a git submodule). It holds `deploy/`, rendered from the upstream's manifests with whatever OCT needs on top (the tool's own namespace, a NetworkPolicy, hardening), plus the draft catalog entry and module CI. It releases a module-owned bundle like any tool with a backend or companions ([3.7](#37-release-images-bundle-tag-catalog-pull-request)). The packaging repository follows every rule of this guide; only the plugin image is different.
+
+- **`spec.upstream`** in the catalog entry names the project, with three required fields:
+  - `git`: the upstream repository (https);
+  - `author`: the name the tile shows as `by <author>`;
+  - `issues`: where users report bugs (https); it is the tile's "Report an issue" link.
+
+  `spec.git` stays the packaging repository. Point `spec.security.contact` at where vulnerabilities in the upstream code are reported. Tiles show the author and link only for catalog tools; for a tool someone pastes as an external tool, the review screen shows them as unverified.
+- **Images.** The bundle may run the upstream's own public images, from any registry and with the upstream's release tags (`registry/repo:tag`, never `:latest`). As for every image ([3.3](#33-images)), they must pull anonymously; the render script pins them by digest, and CI checks every night that each tag still names its digest. Images the packaging repository builds itself follow the usual names.
+- **The plugin image** is the image of the container named `plugin` in the Deployment named after `spec.consolePlugin`; it isn't found by an image name ending in the tool's id. Its tag needn't be `<semver>-ocp<minor>` or the release's version. Each row's `image` is that image as the bundle pins it, `registry/repo:tag@sha256:<digest>`, and the row's `version` is the packaging repository's release. Render with `--upstream`, and add `--plugin <spec.consolePlugin>` when the plugin Deployment isn't named after the tool; the script then prints the rows that way.
+- **Everything else** is as for any module-owned tool: the packaging repository in the organization, rows at a commit with `deploySHA256`, the `v<version>` tag on that commit, `spec.security`, the module rules and module CI.
+- **The cluster policy.** A cluster whose `allowedRegistries` lists only `quay.io/openshift-community-tools` can't install a tool that runs the upstream's images, and its review screen says which registry to allow ([8.5](#85-the-cluster-policy-and-your-tool)).
+
 ### Existing plugin-only tools
 
 The plugin-only tools older than generated manifests (Hello World, Banner, Network Bond, Network Bridge, Network VLAN, Network DHCP and ODF Macvlans) each have a file compiled into the storefront, `catalog/deploy/oct-<name>.yaml`, registered in `BUNDLED_DEPLOY`. They now release **module-owned bundles** from their repositories in `openshift-community-tools`, like a tool with a backend ([3.7](#37-release-images-bundle-tag-catalog-pull-request)): Hello World from 1.0.1, Banner from 1.2.1, Network Bond from 0.4.1, Network Bridge from 1.3.1, Network VLAN from 1.2.1, Network DHCP from 1.3.0 and ODF Macvlans from 0.2.1. A manifest change ships with the tool's own release. Their files in `catalog/deploy/` are frozen at the last version that installs from them, for the older rows ([section 5](#5-updating-an-existing-extension)): don't bump or regenerate them. No catalog tool releases from a bundled file any more except Must-Gather, whose repository isn't in the organization.
@@ -154,7 +169,7 @@ Any tool may also keep a manifest for installing it by hand on a test cluster, a
 | Repository, `package.json` `consolePlugin.name`, ConsolePlugin, namespace | `oct-example` |
 | Catalog file, `metadata.name`, `spec.consolePlugin` | `catalog/tools/oct-example.yaml`, `oct-example`, `oct-example` |
 | Plugin Deployment, its container | `oct-example`, container `plugin` |
-| Plugin image | `quay.io/openshift-community-tools/oct-example:<semver>-ocp<minor>` (the repository name is the tool id; a plugin-only tool may use any public registry, and while developing you use your own) |
+| Plugin image | `quay.io/openshift-community-tools/oct-example:<semver>-ocp<minor>` (the repository name is the tool id; a plugin-only tool may use any public registry, and while developing you use your own; a packaged upstream project runs the upstream's image, [section 2](#packaged-upstream-projects)) |
 | Companion images | `quay.io/openshift-community-tools/oct-example-<part>:<semver>-ocp<minor>`, e.g. `oct-example-backend` |
 | i18n namespace | `plugin__oct-example` |
 | Backend proxy path (from the plugin) | `/api/proxy/plugin/oct-example/<alias>/...` |
@@ -176,7 +191,7 @@ Never rename a released plugin ID: that is a new tool, and clusters must uninsta
 
 - **Public.** Every image a cluster pulls (plugin, backend, companions, and images your backend starts at runtime) must pull anonymously: Add has no pull secret. A private or missing tag installs a plugin that never becomes Ready. Check from a machine that isn't logged in: `skopeo inspect --no-creds docker://<image>`.
 - **Tag `<semver>-ocp<major.minor>`**, for example `0.1.0-ocp4.22`. Not `ocp4.22-0.1.0`, not bare `:0.1.0` or `:4.22` (extra aliases are fine, but never as the catalog image), never `:latest`, and always name the registry (`quay.io/...`).
-- **Both OpenShift minors from one build.** Publish `-ocp4.21` and `-ocp4.22` for every image, as two tags of the same digest. A module-owned bundle serves both minors, so `render-module-bundle.sh` refuses two different builds. (A plugin-only tool may publish different builds per minor if its code must differ, for example a new console API.)
+- **Every OpenShift minor the tool supports, from one build.** Publish `-ocp4.21` and `-ocp4.22` for every image, as two tags of the same digest. A module-owned bundle serves all its minors, so `render-module-bundle.sh` refuses two different builds. A tool that supports only some minors (`spec.minOpenShift` or `spec.maxOpenShift`, [8.2](#82-openshift-minors)) publishes only those tags. (A plugin-only tool may publish different builds per minor if its code must differ, for example a new console API.)
 
   ```bash
   # the plugin, from the repository root
@@ -199,7 +214,19 @@ Never rename a released plugin ID: that is a new tool, and clusters must uninsta
 
 Start from [`docs/extension-template/deploy/`](extension-template/deploy/), which derives as level `namespaced` with no findings. The storefront's apply engine (`src/utils/apply-yaml.ts`) has rules your manifests must follow:
 
-- **Supported kinds only:** Namespace, ServiceAccount, Secret, ConfigMap, PersistentVolumeClaim, Service, Route, Deployment, ConsolePlugin, Role, RoleBinding, ClusterRole, ClusterRoleBinding, CustomResourceDefinition, and NetworkPolicy (storefront 1.6.0 and later). That is `KIND_MODELS` in `src/utils/k8s-models.ts`. No Jobs, CronJobs, DaemonSets, StatefulSets, SCCs, webhooks or admission policies: a bundle with any other kind is refused before anything is applied. Create Jobs and the like at runtime from your backend.
+- **Supported kinds only:** Namespace, ServiceAccount, Secret, ConfigMap, PersistentVolumeClaim, Service, Route, Deployment, ConsolePlugin, Role, RoleBinding, ClusterRole, ClusterRoleBinding, CustomResourceDefinition, NetworkPolicy (storefront 1.6.0 and later), and MutatingWebhookConfiguration, ValidatingWebhookConfiguration, ValidatingAdmissionPolicy and ValidatingAdmissionPolicyBinding (storefront 1.9.0 and later, only for the bundle's own CRDs: next item). That is `KIND_MODELS` in `src/utils/k8s-models.ts`. No Jobs, CronJobs, DaemonSets, StatefulSets or SCCs: a bundle with any other kind is refused before anything is applied. Create Jobs and the like at runtime from your backend. Rows whose bundle has a kind newer than 1.7.0 need that release as `minStorefront`; the render script prints it.
+- **Admission objects check only your own CRDs.** A tool may guard its own custom resources with webhooks or a ValidatingAdmissionPolicy, and nothing else. The storefront refuses the whole bundle before applying anything, and module CI and catalog CI fail it (one rule, `src/utils/admission.ts`), unless:
+  - every webhook rule (`webhooks[].rules[]`) and every policy rule (`spec.matchConstraints.resourceRules[]`) names its `apiGroups` and `resources` without `*`, and each of them is a CustomResourceDefinition in the same bundle (its `spec.group` and `spec.names.plural`; `<plural>/status` and other subresources count as their resource). So no pods, Secrets, `""` or `apps`, and no other tool's resources in a shared group;
+  - none of those groups is **reserved**: equal to, or ending in `.` and, one of `k8s.io`, `kubernetes.io`, `x-k8s.io`, `openshift.io`, `coreos.com`, `operatorframework.io`, `kubevirt.io`, `metal3.io`, `cncf.io`, `ovn.org`, `nmstate.io`, `rook.io`, `noobaa.io`, `istio.io`, `knative.dev`, `tekton.dev`, `cert-manager.io`, `open-cluster-management.io` or `communitytools.io` (`RESERVED_API_GROUPS`). These belong to Kubernetes, OpenShift, the operators the platform ships or offers, and the storefront; copying one of their CRDs into a bundle doesn't make it yours. Give your CRDs a group of your own, such as `<tool>.<your domain>`;
+  - each CRD they check (or take parameters from) is the tool's on the cluster: either it doesn't exist yet, or it is labelled `communitytools.io/extension=<id>` (the storefront labels the CRDs it creates). The storefront checks this before applying anything, so a bundle can't adopt a CRD someone else installed and then check its resources;
+  - every webhook calls `clientConfig.service` (never `url`): a Service in the bundle, in a namespace the bundle creates, of type ClusterIP with a `selector` for your pods (not ExternalName, NodePort or LoadBalancer, and not selectorless, whose endpoints could be anywhere). It sets `sideEffects: None` (or `NoneOnDryRun`);
+  - a policy's `paramKind` is one of the bundle's CRDs (not in a reserved group), or a ConfigMap (a policy's messages can show parameter values);
+  - every ValidatingAdmissionPolicyBinding's `policyName` is a policy in the bundle, and its `paramRef.namespace`, if set, is a namespace the bundle creates; it must be set for ConfigMap parameters, which would otherwise come from each request's namespace;
+  - no admission object takes a name of the storefront's admission policy pack (`oct-no-broad-role-bindings`, `oct-scc-role-bindings`, `oct-image-rules`, `oct-route-approval`, `oct-scc-changes`, `oct-protect-security-config`), and none of the same name already exists on the cluster unless it is labelled as this tool's: a tool never takes over an existing one.
+
+  **CRD conversion webhooks** follow the same rules: `spec.conversion.webhook.clientConfig` names a ClusterIP Service of the bundle with a selector, never a `url`, and the CRD must be the tool's on the cluster.
+
+  They derive level `cluster-write` (finding `admission-own-groups`, an info), and the review screen lists each one under **Admission checks**. For the serving certificate, annotate the webhook's Service with `service.beta.openshift.io/serving-cert-secret-name`, and the webhook configuration (or the CRD, for a conversion webhook) with `service.beta.openshift.io/inject-cabundle: "true"` without setting `caBundle`; updates keep the CA bundle OpenShift injects ([section 5](#5-updating-an-existing-extension)). A webhook with `failurePolicy: Fail` refuses writes to your resources while its backend is down, deletions included if it intercepts them, and that can hold up the deletion of a namespace with such resources: intercept only the operations you need.
 - **Every object has a fixed `metadata.name`**; `generateName` is refused.
 - **Nothing in a namespace a cluster may lack.** Put the tool's objects in its own namespace, which the bundle creates. Before applying anything, the storefront refuses a bundle with objects in a namespace that neither the bundle creates nor the cluster has, so for example a Role in `openshift-storage` makes the tool uninstallable on every cluster without ODF. Other namespaces are fine only when every cluster that can use the tool has them:
   - platform namespaces that always exist, such as `openshift`, when the tool needs them;
@@ -382,7 +409,7 @@ A full example is [`extension-template/catalog/tools/oct-example.yaml`](extensio
 
 **`privileged.runtimeCreates`** lists what the tool creates at runtime that its namespace doesn't contain: objects in other namespaces, cluster-scoped objects (a Namespace, an SCC, a NodeNetworkConfigurationPolicy) and RBAC grants (a RoleBinding the backend creates with the caller's token, [3.4](#34-write-deploy-manifests-the-storefront-can-apply)). Shift-on-Shift (a Namespace per nested cluster), Bare Metal Hosts (its RoleBinding in each image namespace), Storage Bench (its RoleBinding, and each RADOS run's pool, Job and Secret in the Ceph namespace) and Windows Builder (the golden disk and Template it leaves in platform namespaces) are examples. Objects the tool creates in its own namespace (user data such as ConfigMaps, Jobs and PVCs) need no entry: they go away with the namespace. Each entry has a `kind` and a `name`, both required (CI's parser drops an entry without them), plus `cleanup` (how they are removed) and `why`. `name` is free text, so describe generated names in words, as Shift-on-Shift does: `{ kind: Namespace, name: "per nested cluster", cleanup: "Deleted with the nested cluster (only namespaces it created).", why: "Isolates each nested cluster." }`. Quote `name`, `cleanup` and `why` when they contain a comma or a colon: in a flow mapping (`{ ... }`) a comma ends the value, and the rest becomes a stray key. The review screen shows each entry; CI doesn't compare them with the code, so keep them true by hand.
 
-**Declare → Derive → Decide.** The declaration is intent; the storefront and CI derive the real profile from the manifests with the same code (`src/utils/security-profile.ts`), and that is what the policy and the review judge. A declaration never relaxes a rule. Level by level, in short: `plugin` is the plugin's own objects; `namespaced` adds a ServiceAccount, Role, RoleBinding, PVC or Secret in its own namespace; `cluster-read` adds CRDs or cluster-wide read-only RBAC (not Secrets); `cluster-write` adds cluster-wide writes or objects in namespaces the bundle doesn't create; `privileged` covers SCCs, host access, wildcards, escalate/bind/impersonate, cluster-wide Secret reads or exec, writes in platform namespaces and more. The full table and the finding ids are in [security-model.md](security-model.md).
+**Declare → Derive → Decide.** The declaration is intent; the storefront and CI derive the real profile from the manifests with the same code (`src/utils/security-profile.ts`), and that is what the policy and the review judge. A declaration never relaxes a rule. Level by level, in short: `plugin` is the plugin's own objects; `namespaced` adds a ServiceAccount, Role, RoleBinding, PVC or Secret in its own namespace; `cluster-read` adds CRDs or cluster-wide read-only RBAC (not Secrets); `cluster-write` adds cluster-wide writes, objects in namespaces the bundle doesn't create, or admission objects for the bundle's own CRDs; `privileged` covers SCCs, host access, wildcards, escalate/bind/impersonate, cluster-wide Secret reads or exec, writes in platform namespaces and more. The full table and the finding ids are in [security-model.md](security-model.md).
 
 **What CI does with it** (`yarn security-check --strict`, [`scripts/security-check.ts`](../scripts/security-check.ts)): it derives every bundle's profile and fails when
 
@@ -397,12 +424,12 @@ The declaration is shared by all versions of the tool: keep it a superset that a
 
 ### 3.7 Release: images, bundle, tag, catalog pull request
 
-**A plugin-only release** is images plus catalog rows: publish both image tags, tag `v<x.y.z>` in your repository, and add two rows to `catalog/tools/oct-<name>.yaml` (step 7 below, without `deployURL`, `deploySHA256` and `minStorefront`). If the tool has a file in `catalog/deploy/` and no module-owned rows, bump that file's plugin image to the new `-ocp4.22` tag in the same pull request (`validate-catalog.sh` step 5); a change to the file beyond the image needs a storefront release. No catalog tool is in that state any more ([section 2](#existing-plugin-only-tools)).
+**A plugin-only release** is images plus catalog rows: publish the image tags (both minors, or the ones within `spec.minOpenShift`/`maxOpenShift`), tag `v<x.y.z>` in your repository, and add a row per minor to `catalog/tools/oct-<name>.yaml` (step 7 below, without `deployURL`, `deploySHA256` and `minStorefront`). If the tool has a file in `catalog/deploy/` and no module-owned rows, bump that file's plugin image to the new `-ocp4.22` tag in the same pull request (`validate-catalog.sh` step 5); a change to the file beyond the image needs a storefront release. No catalog tool is in that state any more ([section 2](#existing-plugin-only-tools)).
 
 **A module-owned release** (plugin plus backend or companions) happens in the tool's repository in `openshift-community-tools`, once it is there ([section 2](#where-your-repository-lives-and-who-releases)): render the real bundle and tag only there, since the rows always point at `github.com/openshift-community-tools/<repo>`. Steps marked *(org)* need the organization's access (write access to the tool's repository, or its Quay repositories): a maintainer does them, or you where you have been given it. The storefront scripts run from a checkout of this repository (a clone of your fork), called `<storefront>` below; render and run the checks from the **same** checkout, since the render script leaves a copy of the bundle (not of a `--preview` one) in its `.cache/oct-bundles/` for `security-check --local-bundles`. They need git, Python 3 with PyYAML and `skopeo`, and no credentials; they never build, push, commit or tag.
 
 1. **Bump the version** in the repository: `package.json` (both `version` and `consolePlugin.version`), the images in `deploy/*.yaml` (`quay.io/openshift-community-tools/...:<version>-ocp4.22`), README, AGENTS.md. Merge it *(org)*.
-2. **Publish the images** *(org)* to `quay.io/openshift-community-tools`, both minors, from that commit ([3.3](#33-images)).
+2. **Publish the images** *(org)* to `quay.io/openshift-community-tools`, for every minor the tool supports, from that commit ([3.3](#33-images)).
 3. **Render the bundle** from a clean checkout of your default branch, listing `deploy/` in a fixed order (keep it the same every release):
 
    ```bash
@@ -411,9 +438,9 @@ The declaration is shared by all versions of the tool: keep it a superset that a
      deploy/consoleplugin.yaml deploy/networkpolicy.yaml
    ```
 
-   It writes `deploy/bundle.yaml` with every image pinned to `tag@sha256` (the anonymous lookup also proves each image is public) and prints its sha256. It refuses an image without a registry or tag, `:latest` or already pinned; an image that is missing or not public; `-ocp4.21`/`-ocp4.22` tags that are different builds; and a bundle without a plugin image `.../oct-example:<semver>-ocp<minor>`. It also refuses release mistakes, which `--preview` only warns about: a plugin image of another version than `--version`, manifests that aren't committed, a `v0.1.0` tag (local or on `origin`) on another commit, and a branch named `v0.1.0` on `origin`. A `--preview` bundle starts with a PREVIEW line, which CI refuses, and no rows are printed. `--repo <name>` sets the repository when it isn't named after the tool; `--help` shows every option.
+   It writes `deploy/bundle.yaml` with every image pinned to `tag@sha256` (the anonymous lookup also proves each image is public) and prints its sha256. It refuses an image without a registry or tag, `:latest` or already pinned; an image that is missing or not public; `-ocp4.21`/`-ocp4.22` tags that are different builds; and a bundle without a plugin image `.../oct-example:<semver>-ocp<minor>`. A tool that supports only some OpenShift minors adds `--minors "4.22"` (the minors within its `spec.minOpenShift` and `spec.maxOpenShift`, [8.2](#82-openshift-minors)): only those tags must exist, and only their rows are printed. A packaged upstream project adds `--upstream` ([section 2](#packaged-upstream-projects)). It also refuses release mistakes, which `--preview` only warns about: a plugin image of another version than `--version`, manifests that aren't committed, a `v0.1.0` tag (local or on `origin`) on another commit, and a branch named `v0.1.0` on `origin`. A `--preview` bundle starts with a PREVIEW line, which CI refuses, and no rows are printed. `--repo <name>` sets the repository when it isn't named after the tool; `--help` shows every option.
 4. **Commit `deploy/bundle.yaml` alone** and merge it *(org)*. If you merge with a squash, the release commit is the squash commit on your default branch, not your branch's commit.
-5. **Render again** with the same command, with that commit checked out. When the committed bundle is exactly what it renders, the script prints the two catalog rows, with `deployURL` at that commit (40 hex characters) and `deploySHA256`.
+5. **Render again** with the same command, with that commit checked out. When the committed bundle is exactly what it renders, the script prints a catalog row for each OpenShift minor, with `deployURL` at that commit (40 hex characters), `deploySHA256` and the `minStorefront` the bundle's kinds need (`"1.7.0"`, or `"1.9.0"` with admission objects).
 6. **Tag `v0.1.0`** (annotated) on that commit and push the tag *(org)*. Never move a release tag, and never create a branch with the same name. Protect `v*` tags in your repository's settings if you can. Steps 5 and 6 work in either order: the script accepts a tag that is on the bundle's commit, so you can also tag first and render again afterwards. On the tag push, module CI checks the release bundle (committed, pinned, public, the tag's version, no drift from `deploy/`) and writes its sha256 and the catalog rows to the job summary.
 
    ```bash
@@ -481,12 +508,12 @@ spec:
       gitRef: v0.1.0
 ```
 
-A module-owned tool's rows add, on both rows of a release, what the render script prints:
+A module-owned tool's rows add, on every row of a release, what the render script prints:
 
 ```yaml
       deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-example/<40-hex commit>/deploy/bundle.yaml
       deploySHA256: "<64 hex>"
-      minStorefront: "1.7.0"
+      minStorefront: "1.7.0"   # "1.9.0" when the bundle has admission objects
 ```
 
 The field reference is in [8.8](#88-catalog-fields).
@@ -499,8 +526,8 @@ The same checks run on every pull request and every night on `main` ([`.github/w
 | --- | --- |
 | `python3 scripts/gen-catalog.py --check` | `catalog/community.yaml` is exactly what `catalog/tools/` generates, and every tool file is one `CommunityTool` named after the file, with LF line endings, no duplicate keys and no `---`. |
 | `yarn verify` | Type check, translation keys, repository rules (`yarn check-repo`: no PatternFly CSS imports, no home paths, tokens or keys in tracked files; security patterns as warnings), unit tests, build. |
-| `yarn security-check --strict` | Every bundle's derived profile against the baseline and the declarations ([3.6](#36-declare-specsecurity)); and for module-owned rows: the URL is the tool's `spec.git` repository in `openshift-community-tools` at a 40-hex commit; `gitRef` is `v<version>`; `git ls-remote` shows that tag naming that commit and no branch of that name; the fetched file matches `deploySHA256`, is valid UTF-8 and under 2 MiB, isn't a preview; `minStorefront` is at least `1.7.0`; every kind is appliable (and not newer than `minStorefront`); every image is pinned as `registry/repo:tag@sha256` and its tag still resolves to that digest; no image triggers; no Namespace with a platform or storefront name; `AUTH_MODE` is preserved; on each minor the row's `image` is the plugin's tag at the bundle's plugin digest and version; the tool has `spec.security`; rows of one release agree on `deployURL`, `deploySHA256` and `minStorefront`; no row sets both `deployYAML` and `deployURL`; no published release changed. |
-| `scripts/validate-catalog.sh` | Every `(tool, version)` has rows for both 4.21 and 4.22, each image ends in its row's `-ocp<minor>`, every listed tag exists and is public, no row needs a storefront newer than this one, plus the storefront's own rows and bundled files. |
+| `yarn security-check --strict` | Every bundle's derived profile against the baseline and the declarations ([3.6](#36-declare-specsecurity)); in every bundle, admission objects only for the bundle's own CRDs ([3.4](#34-write-deploy-manifests-the-storefront-can-apply)); and for module-owned rows: the URL is the tool's `spec.git` repository in `openshift-community-tools` at a 40-hex commit; `gitRef` is `v<version>`; `git ls-remote` shows that tag naming that commit and no branch of that name; the fetched file matches `deploySHA256`, is valid UTF-8 and under 2 MiB, isn't a preview; `minStorefront` is at least `1.7.0`; every kind is appliable (and not newer than `minStorefront`); every image is pinned as `registry/repo:tag@sha256` and its tag still resolves to that digest; no image triggers; no Namespace with a platform or storefront name; `AUTH_MODE` is preserved; on each minor the row's `image` is the plugin's tag at the bundle's plugin digest and version (for a packaged upstream project: the `plugin` container's image, pinned, as the bundle has it); the tool has `spec.security`; rows of one release agree on `deployURL`, `deploySHA256` and `minStorefront`; no row sets both `deployYAML` and `deployURL`; no published release changed. |
+| `scripts/validate-catalog.sh` | Every `(tool, version)` has a row for each catalog minor (4.21, 4.22) within the tool's `spec.minOpenShift` and `spec.maxOpenShift` (both when it sets neither) and none outside them; each image ends in its row's `-ocp<minor>` (a packaged upstream project's rows instead name the plugin pinned by digest, and are module-owned); `spec.upstream` has https `git` and `issues` and an `author`; every listed tag exists and is public; no row needs a storefront newer than this one; plus the storefront's own rows and bundled files. |
 | Nightly only: `yarn check-api` | The public API serves only rows the catalog has, with the same `deployURL`, sha and plugin images. |
 
 ### 3.9 After merge: the public API
@@ -526,7 +553,7 @@ CHECK_REPO_SECURITY=error yarn check-repo          # security patterns as errors
 - what exceeds the declaration: a higher level, a Route not in `network.routes`, RBAC not in `rbac.rules`, an SCC or host access not in `privileged` ([3.6](#36-declare-specsecurity));
 - RBAC no declaration can describe: a binding to a role the bundle doesn't define, and rules on non-resource URLs;
 - for a tool already in `catalog/security-baseline.json`: a high-severity finding its newest release's entry doesn't have (the entry the next release inherits; for example a cluster-wide Secret read);
-- the module rules: kinds, a Namespace with a platform or storefront name (`openshift-*`, `kube-*`, `default`, `openshift`, `oct-storefront`), an object in a namespace a cluster may lack, `AUTH_MODE` in preserve-env, images as `registry/repo:tag`, the plugin image, a Secret with data.
+- the module rules: kinds, a Namespace with a platform or storefront name (`openshift-*`, `kube-*`, `default`, `openshift`, `oct-storefront`), an object in a namespace a cluster may lack, `AUTH_MODE` in preserve-env, images as `registry/repo:tag`, admission objects beyond the bundle's own CRDs, the plugin image (for a packaged upstream project: a container named `plugin` in the Deployment named after `spec.consolePlugin`), a Secret with data.
 
 They only **warn** about other new findings (warn and info severity, and every finding of a tool not in the baseline yet), and note declaration drift: the release's catalog pull request settles those, as [3.6](#36-declare-specsecurity) describes.
 
@@ -539,7 +566,9 @@ They only **warn** about other new findings (warn and info severity, and every f
         rbac-cluster-secrets-read ClusterRole/oct-example-reader
 ```
 
-**`v*` tags** (tag mode) check all that, plus the release: `deploy/bundle.yaml` committed at the tag, under 2 MiB, no `--preview` bundle, every image pinned and public on both minors, the plugin image at the tag's version, and the bundle byte for byte what its sources render to.
+**`v*` tags** (tag mode) check all that, plus the release: `deploy/bundle.yaml` committed at the tag, under 2 MiB, no `--preview` bundle, every image pinned and public on every minor the release serves, the plugin image at the tag's version (not for a packaged upstream project), and the bundle byte for byte what its sources render to.
+
+**Which minors.** By default, the catalog minors within the tool's `spec.minOpenShift` and `spec.maxOpenShift` (from the storefront's catalog entry, else the module's draft): both, for a tool that sets neither. Set the workflow's `minors` input (`minors: "4.22"`, as `--minors` for the render script) only to check others.
 
 **Which files.** By default, the files `deploy/bundle.yaml`'s header lists, in that order, wherever they are, then any other `deploy/*.yaml` (before the first bundle: every `deploy/*.yaml`, alphabetically). Set the workflow's `sources` input when that isn't right: literal paths relative to the repository, separated by spaces (no globs), in the order you render the bundle in, or tag mode reports drift. You need it when some sources are outside `deploy/` (Bare Metal Hosts: `discovery-service/deploy/`), or when `deploy/` also holds a manual-install copy of the same objects next to the split files (`deploy/install.yaml` beside `deploy/rbac.yaml` and the rest). A tool that renders its bundle from `deploy/install.yaml` alone, as the plugin-only tools do, needs nothing.
 
@@ -548,6 +577,7 @@ Each failure says what to change: `deploy/`, or `spec.security` in a catalog pul
 ```bash
 yarn check-module --tool oct-example --module ../oct-example                  # sources mode
 yarn check-module --tool oct-example --module ../oct-example --tag v0.1.0     # tag mode, with the tag checked out
+yarn check-module --tool oct-example --module ../oct-example --minors "4.22"  # another set of minors than the catalog entry's
 ```
 
 Then, with the bundle rendered for real and your rows in a storefront branch: `yarn security-check --strict --local-bundles` and `scripts/validate-catalog.sh --skip-registry`.
@@ -610,7 +640,7 @@ oc -n oct-storefront patch configmap community-tools-cache --type merge --patch-
 
 ## 5. Updating an existing extension
 
-**Users decide.** The storefront never updates or migrates anything by itself. A tile shows "Update available (x.y.z)"; **Update** installs the newest compatible version, **Change version** any compatible one, older included. One plugin ID runs one version at a time. **Enable** re-enables a disabled plugin without changing its image. **Remove** only disables the ConsolePlugin; it deletes nothing (document full removal in your README: the namespace, and cluster-scoped objects labelled `communitytools.io/extension=oct-<name>`).
+**Users decide.** The storefront never updates or migrates anything by itself. A tile shows "Update available (x.y.z)"; **Update** installs the newest compatible version, **Change version** any compatible one, older included. One plugin ID runs one version at a time. **Enable** re-enables a disabled plugin without changing its image. **Remove** only disables the ConsolePlugin; it deletes nothing (document full removal in your README: the namespace, and cluster-scoped objects labelled `communitytools.io/extension=oct-<name>`: CRDs, ClusterRoles and their bindings, and admission objects, which keep checking your resources until they are deleted).
 
 **What an update does** (storefront 1.7.0 and later, `convergeToBundle` and `keepClusterState` in `src/utils/apply-yaml.ts`): it applies the new bundle, and **the bundle wins** for the objects the tool owns, with a small preserve list. Each existing object is read and written back whole; labels and annotations are merged.
 
@@ -623,13 +653,16 @@ oc -n oct-storefront patch configmap community-tools-cache --type merge --patch-
 | ConfigMap | Only the keys the bundle defines; runtime keys are kept. |
 | CustomResourceDefinition | `spec` from the bundle; a version still in `status.storedVersions` that the bundle dropped stays served (not storage). |
 | Roles, ClusterRoles, NetworkPolicy, ConsolePlugin, bindings | Bundle fields; a binding whose `roleRef` changed is skipped and logged. |
+| ValidatingAdmissionPolicy, ValidatingAdmissionPolicyBinding (1.9.0 and later) | Bundle fields. |
+| MutatingWebhookConfiguration, ValidatingWebhookConfiguration (1.9.0 and later) | Bundle fields (the `webhooks` list). When the bundle's object has `service.beta.openshift.io/inject-cabundle: "true"`, each webhook whose `clientConfig` sets no `caBundle` keeps the one on the cluster (matched by webhook name): OpenShift's service CA injected it, and an empty one would break the webhook until it is injected again. |
 | Secret, PersistentVolumeClaim, Namespace | Never changed. |
 
 **Limits.** These can't change in place, so design them once:
 
 - a binding's `roleRef` (add a binding with a new name), and a Deployment's `spec.selector` (the update is refused before anything is written);
 - PVCs (size, StorageClass, access modes), Secrets and the Namespace: never touched after creation;
-- objects, env vars, volumes and mounts a release drops stay on clusters (the review lists dropped objects as "left in place"; say in your release notes what to delete);
+- objects, env vars, volumes and mounts a release drops stay on clusters (the review lists dropped objects as "left in place"; say in your release notes what to delete). A webhook configuration or admission policy a release drops keeps checking your resources (and a webhook with `failurePolicy: Fail` refuses them once its Service is gone): the review lists it as left in place; tell users to delete it;
+- an admission object that already exists without your tool's label is never taken over: the install is refused (give yours a name of its own);
 - the plugin ID, catalog id, namespace and the routes users bookmarked;
 - a published release: tags, images and catalog rows are immutable; publish a new version.
 
@@ -655,20 +688,20 @@ For an agent: do these in order, and stop at the first failure. Don't apply anyt
 
 - [ ] Backend on `backend-security-kit` v0.3.0: every route in the table with its checks (`auth.Fixed(namespace)` for its own namespace, from `POD_NAMESPACE`); credential and streaming routes `Sensitive`; `Public` only where no user exists; GET handlers change nothing; API calls with `DoAsUser`; inputs validated.
 - [ ] The plugin calls the backend with `consoleFetchJSON` (and its `.post`, `.put`, `.patch`, `.delete`), never a plain `fetch()` write.
-- [ ] `deploy/` uses only supported kinds, fixed names, the tool's own namespace (or namespaces every cluster that can use the tool has), no StorageClass, no Secret data, hardened containers, the plugin Deployment named after the plugin with container `plugin`.
+- [ ] `deploy/` uses only supported kinds, fixed names, the tool's own namespace (or namespaces every cluster that can use the tool has), no StorageClass, no Secret data, hardened containers, the plugin Deployment named after the plugin with container `plugin`; admission objects, if any, only for the bundle's own CRDs, through its own Services.
 - [ ] Backend Deployment: `AUTH_MODE=enforce` (new backend) listed in `communitytools.io/preserve-env`; ConsolePlugin proxy `authorization: UserToken`; console-only NetworkPolicy; serving certificate and probes on 8080.
 - [ ] Selectors and binding `roleRef`s are final.
 
 **Release**
 
 - [ ] `package.json` (both fields) and `deploy/` images bumped and merged.
-- [ ] Every image public, tagged `<x.y.z>-ocp4.21` and `-ocp4.22` on one digest; no published tag overwritten.
+- [ ] Every image public, tagged `<x.y.z>-ocp4.21` and `-ocp4.22` on one digest (only the minors within `spec.minOpenShift`/`maxOpenShift`, if set); no published tag overwritten. A packaged upstream project's upstream images are public too.
 - [ ] Bundle rendered, committed alone, merged; rendered again on the release commit to print the rows.
 - [ ] `v<x.y.z>` tagged (annotated) on that commit and pushed; `curl ... | sha256sum` prints the row's sha; module CI passed on the tag.
 
 **Catalog pull request** (in this repository)
 
-- [ ] Rows pasted at the top of `spec.versions` in `catalog/tools/oct-<name>.yaml`, both minors; `spec.href` is a registered route; `spec.security` describes the bundle and fits older versions.
+- [ ] Rows pasted at the top of `spec.versions` in `catalog/tools/oct-<name>.yaml`, one per OpenShift minor the tool supports; `spec.href` is a registered route; `spec.security` describes the bundle and fits older versions; a packaged upstream project has `spec.upstream`.
 - [ ] New tool: original SVG in `src/assets/tiles/`, registered in `src/utils/tile-icons.ts`, `spec.icon` set.
 - [ ] Existing tool with a `catalog/deploy/oct-<name>.yaml` and no module-owned rows: its plugin image bumped to the new `-ocp4.22` tag.
 - [ ] `python3 scripts/gen-catalog.py` run; `catalog/community.yaml` committed with the tool's file.
@@ -683,7 +716,8 @@ For an agent: do these in order, and stop at the first failure. Don't apply anyt
 | Edited `catalog/community.yaml` by hand, or forgot to regenerate it | CI fails | `catalog/community.yaml is out of date; run scripts/gen-catalog.py` |
 | Tool file named differently from `metadata.name`, or two documents in it | CI fails | `metadata.name is ...; the file must be named after the tool`, `must hold exactly one document` |
 | Image private, or tag never published | Add succeeds, plugin never Ready, Open 404s | `Tag does not exist or is not public` (validate-catalog); `can't resolve <image> without credentials` (security-check); render: `does not exist or is not public` |
-| Only one minor published or listed | Clusters on the other minor can't install | `has no openshift 4.21 row`, `should end with -ocp4.21`; render: `publish both minors` |
+| Only one minor published or listed, for a tool that supports both | Clusters on the other minor can't install | `has no openshift 4.21 row`, `should end with -ocp4.21`; render: `publish every minor the release serves` (set `spec.minOpenShift`/`maxOpenShift` and `--minors` if the tool supports only some) |
+| A row for a minor outside `spec.minOpenShift`/`maxOpenShift` | CI fails | `has an openshift 4.21 row, outside the tool's spec.minOpenShift/maxOpenShift` |
 | Different builds for the two minors | Render refuses | `are different builds ... tag one build twice` |
 | `:latest`, no tag, or no registry in `deploy/` | Render refuses | `:latest is not a release`, `no tag`, `name the registry` |
 | Bundle edited after rendering, or a `--preview` bundle released | CI fails | sha mismatch: `has sha256 ..., but the row's deploySHA256 is ...`; `a --preview bundle is not a release bundle` |
@@ -693,6 +727,12 @@ For an agent: do these in order, and stop at the first failure. Don't apply anyt
 | Repository outside `openshift-community-tools`, or `spec.git` doesn't match the URL | CI fails | `not a file in an openshift-community-tools module repository`; `spec.git ... is not https://github.com/openshift-community-tools/<repo>` |
 | `AUTH_MODE` not in `communitytools.io/preserve-env` | An update would undo an admin's auth mode | `sets AUTH_MODE but doesn't list it in communitytools.io/preserve-env` |
 | A kind the storefront can't apply (Job, DaemonSet, SCC...) | Install refused | `kind Job is not one the storefront can apply` |
+| A webhook or admission policy on pods, Secrets or anything but the bundle's own CRDs, a webhook `url`, a webhook Service outside the bundle, `sideEffects: Some` | Install refused; CI fails | `API group "" (the core group: pods, Secrets, ConfigMaps...) is not the group of a CustomResourceDefinition in this bundle`, `clientConfig.url sends admission requests to an address outside the bundle`, `sideEffects Some; set sideEffects: None` |
+| An admission object named like one already on the cluster, or like the admission policy pack's | Install refused (CI too, for the pack's names) | `already exists and isn't labelled as this tool's. A tool never takes over an existing admission object`; `the name oct-image-rules belongs to the storefront's admission policy pack` |
+| A webhook on a CRD in a reserved group (`*.openshift.io`, `*.k8s.io`...), even one the bundle ships | Install refused; CI fails | `API group "route.openshift.io" is reserved for Kubernetes, OpenShift or a platform operator` |
+| A webhook on a CRD that is already on the cluster and isn't the tool's | Install refused | `CustomResourceDefinition/... already exists and isn't labelled as this tool's. This tool's admission objects or conversion webhook would check resources it doesn't own` |
+| A webhook or conversion webhook Service that is ExternalName, NodePort or without a selector | Install refused; CI fails | `Service ... is type ExternalName ..., which can send admission requests out of the cluster`; `has no selector` |
+| A packaged upstream project's row image written as the tag alone | CI fails | `a packaged upstream project's row names the plugin pinned as registry/repo:tag@sha256:<digest>`; `is not the bundle's plugin image` |
 | Object in a namespace that may not exist | Install refused on clusters without it | module CI: `... is in namespace ..., which the manifests don't create`; storefront: `Namespace ... does not exist on this cluster ... Nothing was applied.` |
 | RBAC the declaration doesn't list | Module CI fails | `RBAC not in spec.security.rbac.rules: ClusterRole/... (cluster-wide): core/secrets list` |
 | A binding to `admin`, `edit`, `view` or another role the bundle doesn't define | Module CI fails | `RoleBinding/... binds ClusterRole admin in namespace ..., whose rules aren't in the bundle` |
@@ -702,7 +742,7 @@ For an agent: do these in order, and stop at the first failure. Don't apply anyt
 | A new finding | CI fails (strict) | `+ new: <finding> <object>` under `New findings` |
 | A secret in the bundle | CI fails, always | `secret-with-data ... (never ship credentials in a manifest ...)` |
 | Module rows without `spec.security` | CI fails | `module-owned rows need spec.security` |
-| The two rows of a release differ | CI fails | `its rows differ in deployURL` (or `deploySHA256`, `minStorefront`) |
+| The rows of a release differ | CI fails | `its rows differ in deployURL` (or `deploySHA256`, `minStorefront`) |
 | Row image not the bundle's plugin build | CI fails | `the row's image ... resolves to ..., but the bundle pins the plugin at ...`; `the bundle's plugin image ... is not version ...` |
 | A released row changed | CI fails | `a published release changed its deployURL or deploySHA256 ... publish a new version instead` |
 | Published tag overwritten | Nightly fails | `now resolves to ..., not the pinned ... (a published tag was overwritten)` |
@@ -720,12 +760,13 @@ For an agent: do these in order, and stop at the first failure. Don't apply anyt
 | 1.6.0 | Applies NetworkPolicies and honours `minStorefront`. Rows whose inline manifest has a NetworkPolicy need `minStorefront: "1.6.0"`. |
 | 1.7.0 | Installs and updates from a row's own `deployURL`, and converges the whole bundle on update (preserve list, ownership checks). **Module-owned rows need `minStorefront: "1.7.0"`.** It ignores `deploySHA256` and runs the plugin by the row's tag, which is why CI checks that the tag resolves to the bundle's plugin digest. |
 | 1.8.0 | **Verifies `deploySHA256`** before the review (a mismatch is a hard stop no policy relaxes) and applies the bundle unchanged, so every image runs as pinned. A fetched manifest without a sha gets the review reason "not pinned by sha256". |
+| 1.9.0 | Applies **admission objects** (MutatingWebhookConfiguration, ValidatingWebhookConfiguration, ValidatingAdmissionPolicy, ValidatingAdmissionPolicyBinding) that check only the bundle's own CRDs ([3.4](#34-write-deploy-manifests-the-storefront-can-apply)); rows whose bundle has one need `minStorefront: "1.9.0"`. Shows a packaged upstream project's author and issues link ([section 2](#packaged-upstream-projects)); older storefronts install such a tool the same way, without them. |
 
 A row may not require a storefront newer than this repository's current version (`validate-catalog.sh`). A storefront that is too old for a row disables it and says "update the storefront first".
 
 ### 8.2 OpenShift minors
 
-The catalog supports OpenShift 4.21 and 4.22. Every `(tool, version)` needs a row for each, with the matching `-ocp<minor>` image. `main` of your repository tracks the newest minor; keep an `ocp-4.21` branch only if the code must differ (PatternFly major, console APIs), and never mix PatternFly majors on one branch. Add picks the newest **stable** version whose `openshift` list includes the cluster's minor.
+The catalog supports OpenShift 4.21 and 4.22. Every `(tool, version)` needs a row for each, with the matching `-ocp<minor>` image, unless the tool supports only some of them: set `spec.minOpenShift` and/or `spec.maxOpenShift` (for example `minOpenShift: "4.22"` for a plugin built against a newer console SDK). CI then requires rows and image tags only for the catalog minors in that range, and refuses rows outside it. Render with `--minors` set to the same minors; module CI takes them from the catalog entry. On a cluster outside the range, the tile still shows, but Add finds no version for that OpenShift minor and says so (the hubs' OpenShift filter honours the range). When the catalog adds a minor, a tool with a `maxOpenShift` below it keeps working without rows for the new one. `main` of your repository tracks the newest minor; keep an `ocp-4.21` branch only if the code must differ (PatternFly major, console APIs), and never mix PatternFly majors on one branch. Add picks the newest **stable** version whose `openshift` list includes the cluster's minor.
 
 ### 8.3 Plugin-only, module-owned and bundled tools
 
@@ -743,7 +784,7 @@ The catalog supports OpenShift 4.21 and 4.22. Every `(tool, version)` needs a ro
 Admins can restrict what installs ([security-model.md](security-model.md#cluster-policy)). Design so the defaults work and stricter settings fail clearly:
 
 - `maxLevel`, `allowRoutes: false`, `requireNetworkPolicy`: keep the level low, avoid Routes, ship a NetworkPolicy.
-- `allowedRegistries` (for example only `quay.io/openshift-community-tools`, where org-hosted tools' release images live) and `requireDigest`: module bundles pin every image; a plugin-only tool without a bundle of its own runs the row's tag (generated manifests, or a bundled file with the row's image swapped in), so it doesn't meet `requireDigest`.
+- `allowedRegistries` (for example only `quay.io/openshift-community-tools`, where org-hosted tools' release images live) and `requireDigest`: module bundles pin every image; a plugin-only tool without a bundle of its own runs the row's tag (generated manifests, or a bundled file with the row's image swapped in), so it doesn't meet `requireDigest`. A packaged upstream project runs the upstream's images, so a cluster that allows only the organization's registry refuses it; the review screen names the registry an admin would add (globally or with `perTool.<id>.allowedRegistries`).
 - `publicCatalog: metadata-only` drops `deployURL` and the sha from public rows: module-owned releases newer than the cluster's storefront can't install there. `off` also hides public-only tools.
 - `backends.<id>.authMode` switches your backend's read checks at runtime.
 
@@ -770,20 +811,21 @@ If your tool needs a cluster setting changed, change it from the browser with th
 | `spec.href` | yes | A route your plugin registers |
 | `spec.icon` | recommended | `tiles/oct-<name>.svg`, bundled in the storefront; not a URL |
 | `spec.defaultChannel`, `spec.channels` | no | Default `stable` |
-| `spec.minOpenShift`, `spec.maxOpenShift` | no | e.g. `"4.21"` |
+| `spec.minOpenShift`, `spec.maxOpenShift` | no | e.g. `"4.22"`: the OpenShift minors the tool supports; CI requires rows only for the catalog minors in that range ([8.2](#82-openshift-minors)) |
 | `spec.image` | no | Fallback plugin image, used only when the row has none; still a combined tag |
 | `spec.pinVersion` | no | The version Add suggests by default (the user can still pick another); alias `spec.version` |
 | `spec.storageClassName` | no | Suggested StorageClass for the bundle's PVCs; empty means the cluster default |
 | `spec.security` | module rows: yes | [3.6](#36-declare-specsecurity) |
+| `spec.upstream` | packaged upstream projects | `{ git, author, issues }`, all required: the upstream repository (https), the author's name (the tile's `by <author>`, at most 100 characters, no control or invisible formatting characters such as bidi overrides) and the bug tracker (https, the tile's "Report an issue"). Changes the plugin image rules ([section 2](#packaged-upstream-projects)) |
 | `spec.versions[]` | yes | One row per (version, OpenShift minor), newest first |
 | `versions[].version` | yes | Semver, e.g. `"0.1.0"` |
 | `versions[].channel` | yes | `stable` (or another channel name) |
-| `versions[].openshift` | yes | `["4.21"]` or `["4.22"]` |
-| `versions[].image` | yes | The plugin image, `<repo>:<version>-ocp<minor>`, public, the tag must exist |
+| `versions[].openshift` | yes | `["4.21"]` or `["4.22"]`, within `spec.minOpenShift`/`maxOpenShift` |
+| `versions[].image` | yes | The plugin image, `<repo>:<version>-ocp<minor>`, public, the tag must exist. A packaged upstream project: the bundle's plugin image as it pins it, `registry/repo:tag@sha256:<digest>` |
 | `versions[].gitRef` | yes | `v<version>` |
 | `versions[].deployURL` | module rows | `https://raw.githubusercontent.com/openshift-community-tools/<repo>/<40-hex commit>/deploy/bundle.yaml` |
 | `versions[].deploySHA256` | module rows | sha256 of that file, 64 lowercase hex |
-| `versions[].minStorefront` | module rows | `"1.7.0"` or newer; also for rows that need a newer kind |
+| `versions[].minStorefront` | module rows | `"1.7.0"` or newer; also for rows that need a newer kind (`"1.6.0"` NetworkPolicy, `"1.9.0"` admission objects) |
 | `versions[].deployYAML` | no | Inline manifest; never together with `deployURL`. Not carried by the public API |
 | `versions[].security` | no | Replaces `spec.security` for that row (CI doesn't check per-row declarations yet) |
 
@@ -794,7 +836,7 @@ If your tool needs a cluster setting changed, change it from the browser with th
 Every extension is installed with a cluster admin's credentials, so keep what it can do small and say why it needs each thing. The model is in [security-model.md](security-model.md); what admins see and set is in [security-guide.md](security-guide.md).
 
 - **Declare** `spec.security` with a `why` for every RBAC rule, Route, egress host and runtime-created object ([3.6](#36-declare-specsecurity)).
-- **Least privilege:** prefer a Role in your namespace to a ClusterRole. No wildcards, `escalate`/`bind`/`impersonate`, cluster-wide Secret reads, or bindings to cluster-admin/admin/edit. What the user does in the browser uses the user's own permissions: give the backend no RBAC for it.
+- **Least privilege:** prefer a Role in your namespace to a ClusterRole. No wildcards, `escalate`/`bind`/`impersonate`, cluster-wide Secret reads, or bindings to cluster-admin/admin/edit. What the user does in the browser uses the user's own permissions: give the backend no RBAC for it. Admission objects only for your own CRDs ([3.4](#34-write-deploy-manifests-the-storefront-can-apply)).
 - **Backends** use `backend-security-kit` with `authorization: UserToken` on the proxy and `AUTH_MODE=enforce` for new backends ([3.5](#35-a-backend-with-backend-security-kit)).
 - **Network:** console-only by default, with a NetworkPolicy. A Route exposes only the path that needs it, on its own listener, declared with a reason; the API stays behind the console proxy. Anything served publicly is marked `Public` in the route table and listed in `spec.security.backend.publicPaths` and `network.routes`.
 - **Runtime objects:** objects the tool creates from its page or backend outside its own namespace, cluster-scoped objects and RBAC grants (an SCC, a Subscription, a NodeNetworkConfigurationPolicy, a RoleBinding in another namespace) are labelled `communitytools.io/extension: <id>` and listed in `spec.security.privileged.runtimeCreates` with their cleanup ([3.6](#36-declare-specsecurity)). Objects it creates in its own namespace need no entry: they go with the namespace. Routes and SCCs created that way need the admin's approval in the admission pack (`approvedRoutes`, `approvedSCCs`); say so in your README.

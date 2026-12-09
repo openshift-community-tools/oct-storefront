@@ -24,7 +24,12 @@ const Q = 'quay.io/openshift-community-tools';
 const sha = (t: string | Buffer) => createHash('sha256').update(t).digest('hex');
 /** One build per release: both minors' tags serve the same manifest. */
 const manifestOf = (ref: string) => `{"manifest":"${ref.replace(/-ocp4\.2[12]$/, '')}"}`;
-const PUBLISHED = ['oct-x:1.3.0-ocp4.21', 'oct-x:1.3.0-ocp4.22', 'oct-x-runner:1.3.0-ocp4.21', 'oct-x-runner:1.3.0-ocp4.22'].map((r) => `${Q}/${r}`);
+/** A packaged upstream project's plugin image: the upstream's registry and tag. */
+const UPSTREAM_PLUGIN = 'docker.io/upstream-org/console-plugin:v0.3.0';
+const PUBLISHED = [
+  ...['oct-x:1.3.0-ocp4.21', 'oct-x:1.3.0-ocp4.22', 'oct-x-runner:1.3.0-ocp4.21', 'oct-x-runner:1.3.0-ocp4.22'].map((r) => `${Q}/${r}`),
+  UPSTREAM_PLUGIN,
+];
 /** Tags the stub registry answers as missing or private. */
 const hidden = new Set<string>();
 const resolve = (ref: string) => {
@@ -147,6 +152,7 @@ function setup(opts: { declaration?: 'storefront' | 'draft' | 'none'; rbac?: str
   mkdirSync(join(mod, 'deploy'), { recursive: true });
   mkdirSync(join(stub, 'bin'), { recursive: true });
   cpSync(join(ROOT, 'scripts', 'render-module-bundle.sh'), join(sf, 'scripts', 'render-module-bundle.sh'));
+  cpSync(join(ROOT, 'src', 'utils', 'k8s-models.ts'), join(sf, 'src', 'utils', 'k8s-models.ts'));
   writeFileSync(join(stub, 'bin', 'skopeo'), STUB);
   chmodSync(join(stub, 'bin', 'skopeo'), 0o755);
   for (const ref of PUBLISHED) writeFileSync(join(stub, ref.replace(/[/:@]/g, '_')), manifestOf(ref));
@@ -182,7 +188,12 @@ function setup(opts: { declaration?: 'storefront' | 'draft' | 'none'; rbac?: str
     const r = checkModule(opts, { resolve, env });
     return { ...r, text: formatText(r, opts), failed: r.failures.map((s) => s.title) };
   };
-  return { sf, mod, git, release, check, write: (f: string, t: string) => writeFileSync(join(mod, f), t) };
+  /** The stub registry no longer serves `ref` (render) and the resolver treats it as missing (check). */
+  const unpublish = (ref: string) => {
+    rmSync(join(stub, ref.replace(/[/:@]/g, '_')));
+    hidden.add(ref);
+  };
+  return { sf, mod, git, release, check, unpublish, write: (f: string, t: string) => writeFileSync(join(mod, f), t) };
 }
 
 describe('check-module.ts sources mode', () => {
@@ -461,5 +472,129 @@ describe('check-module.ts command line', { timeout: 30_000 }, () => {
     expect(run(['--tool', 'oct-x', '--module', wide.mod, '--storefront', wide.sf])).toMatchObject({ code: 1, out: expect.stringContaining('FAILED') });
     expect(run(['--module', ok.mod])).toMatchObject({ code: 2, out: expect.stringContaining('--tool <id> is required') });
     expect(run(['--tool', 'oct-x', '--module', ok.mod, '--bogus'])).toMatchObject({ code: 2, out: expect.stringContaining('unknown option --bogus') });
+  });
+});
+
+// ── Tools that support only some OpenShift minors, and packaged upstream projects ──
+
+const ONLY_422 = TOOL.replace('  consolePlugin: oct-x\n', '  consolePlugin: oct-x\n  minOpenShift: "4.22"\n');
+const UPSTREAM_TOOL = TOOL.replace(
+  '  consolePlugin: oct-x\n',
+  '  consolePlugin: oct-x\n  upstream:\n    git: https://github.com/upstream-org/project\n    author: Jane Doe\n    issues: https://github.com/upstream-org/project/issues\n',
+);
+const UPSTREAM_DEPLOYMENT = DEPLOYMENT.replace(`image: ${Q}/oct-x:1.3.0-ocp4.22`, `image: ${UPSTREAM_PLUGIN}`);
+
+describe('check-module.ts OpenShift minors', { timeout: 30_000 }, () => {
+  afterEach(() => hidden.clear());
+
+  it("checks the minors within the tool's spec.minOpenShift/maxOpenShift by default, and prints rows for them only", () => {
+    const { release, check, git, unpublish } = setup({ tool: ONLY_422 });
+    expect(check().minors).toEqual(['4.22']);
+    for (const ref of PUBLISHED.filter((r) => r.endsWith('-ocp4.21'))) unpublish(ref);
+    release('1.3.0', ['--minors', '4.22']);
+    git('tag', 'v1.3.0');
+    const r = check({ tag: 'v1.3.0' });
+    expect(r.failures).toEqual([]);
+    expect(r.text).toContain('minors:      OpenShift 4.22');
+    expect(r.rows).toContain('openshift: ["4.22"]');
+    expect(r.rows).not.toContain('4.21');
+    // Asking for a minor outside the tool's range fails, as the catalog would refuse its row.
+    const both = check({ tag: 'v1.3.0', minors: ['4.21', '4.22'] });
+    expect(both.failed).toEqual(['OpenShift minors']);
+    expect(both.failures[0].items).toEqual(["4.21: outside oct-x's spec.minOpenShift/maxOpenShift (4.22..-); its rows may list only 4.22"]);
+  });
+
+  it('fails a malformed range, and a minor whose images are not published', () => {
+    expect(setup({ tool: TOOL.replace('  consolePlugin: oct-x\n', '  consolePlugin: oct-x\n  minOpenShift: latest\n') }).check().failures[0].items).toEqual([
+      'oct-x: spec.minOpenShift (latest) is not <major>.<minor>',
+    ]);
+    const { release, check, git, unpublish } = setup();
+    for (const ref of PUBLISHED.filter((r) => r.endsWith('-ocp4.21'))) unpublish(ref);
+    release('1.3.0', ['--minors', '4.22']);
+    git('tag', 'v1.3.0');
+    // A tool supporting both minors is checked on both: 4.21's images are missing.
+    expect(check({ tag: 'v1.3.0' }).failures.find((x) => x.title === 'Images')!.items.join('\n')).toContain(`can't resolve ${Q}/oct-x:1.3.0-ocp4.21 without credentials`);
+  });
+
+  it('keeps both minors for a tool without a range, and refuses a minor the catalog does not support', () => {
+    const { check } = setup();
+    expect(check().minors).toEqual(['4.21', '4.22']);
+    const r = check({ minors: ['4.20'] });
+    expect(r.failed).toEqual(['OpenShift minors']);
+    expect(r.failures[0].items).toEqual(['4.20: not an OpenShift minor the catalog supports (4.21, 4.22)']);
+  });
+});
+
+describe('check-module.ts packaged upstream projects (spec.upstream)', { timeout: 30_000 }, () => {
+  it("takes the plugin container's image, from the upstream's registry and with its tag, as the plugin", () => {
+    expect(setup({ tool: UPSTREAM_TOOL, deployment: UPSTREAM_DEPLOYMENT }).check().failures).toEqual([]);
+    // Without spec.upstream the plugin image must be .../<tool>:<semver>-ocp<minor>.
+    const plain = setup({ deployment: UPSTREAM_DEPLOYMENT }).check();
+    expect(plain.failures.find((x) => x.title === 'Module rules')!.items).toContain(
+      `no plugin image .../oct-x:<semver>-ocp<minor> in Deployment oct-x (container plugin): it has ${UPSTREAM_PLUGIN}`,
+    );
+    // The plugin container must be named plugin.
+    const unnamed = setup({ tool: UPSTREAM_TOOL, deployment: UPSTREAM_DEPLOYMENT.replace('- name: plugin', '- name: console') }).check();
+    expect(unnamed.failures.find((x) => x.title === 'Module rules')!.items).toContain(
+      'no plugin image: a packaged upstream project (spec.upstream) needs a Deployment oct-x (named after spec.consolePlugin) with a container named plugin',
+    );
+  });
+
+  it('passes the release bundle and prints rows naming the plugin pinned by digest', () => {
+    const { release, check, git, mod } = setup({ tool: UPSTREAM_TOOL, deployment: UPSTREAM_DEPLOYMENT });
+    release('1.3.0', ['--upstream']);
+    git('tag', 'v1.3.0');
+    const r = check({ tag: 'v1.3.0' });
+    expect(r.failures).toEqual([]);
+    const pinned = `${UPSTREAM_PLUGIN}@sha256:${sha(manifestOf(UPSTREAM_PLUGIN))}`;
+    expect(readFileSync(join(mod, 'deploy', 'bundle.yaml'), 'utf8')).toContain(`image: ${pinned}`);
+    for (const m of ['4.21', '4.22']) expect(r.rows).toContain(`      openshift: ["${m}"]\n      image: ${pinned}\n      gitRef: v1.3.0\n`);
+  });
+});
+
+describe('check-module.ts admission objects (storefront 1.9.0)', { timeout: 30_000 }, () => {
+  const ADMISSION = `apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata: { name: widgets.example.io }
+spec: { group: example.io, names: { kind: Widget, plural: widgets }, scope: Namespaced, versions: [{ name: v1, served: true, storage: true }] }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: webhook, namespace: oct-x }
+spec: { ports: [{ port: 443, targetPort: 9443 }], selector: { app: runner } }
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+metadata: { name: oct-x }
+webhooks:
+  - name: v.example.io
+    clientConfig: { service: { name: webhook, namespace: oct-x } }
+    rules: [{ apiGroups: [GROUP], apiVersions: [v1], operations: [CREATE], resources: [widgets] }]
+    sideEffects: None
+    admissionReviewVersions: [v1]
+`;
+
+  it("passes admission objects limited to the bundle's own CRDs, and prints rows with minStorefront 1.9.0", () => {
+    const { check, write, git, release } = setup({ tool: PRIVILEGED_TOOL });
+    write('deploy/admission.yaml', ADMISSION.replace('GROUP', 'example.io'));
+    git('add', '.');
+    git('commit', '-q', '-m', 'admission');
+    expect(check().failures).toEqual([]);
+    release('1.3.0', ['deploy/admission.yaml']);
+    git('tag', 'v1.3.0');
+    const r = check({ tag: 'v1.3.0' });
+    expect(r.failures).toEqual([]);
+    expect(r.rows).toContain('minStorefront: "1.9.0"');
+  });
+
+  it('fails one that checks pods, saying what to change', () => {
+    const { check, write, git } = setup({ tool: PRIVILEGED_TOOL });
+    write('deploy/admission.yaml', ADMISSION.replace('GROUP', '""').replace('resources: [widgets]', 'resources: [pods]'));
+    git('add', '.');
+    git('commit', '-q', '-m', 'admission');
+    const r = check();
+    expect(r.failures.find((x) => x.title === 'Module rules')!.items).toContain(
+      'ValidatingWebhookConfiguration/oct-x: webhook v.example.io rules[0]: API group "" (the core group: pods, Secrets, ConfigMaps...) is not the group of a CustomResourceDefinition in this bundle; an admission object may check only the bundle\'s own resources',
+    );
   });
 });

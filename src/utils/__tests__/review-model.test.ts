@@ -105,3 +105,55 @@ describe('buildReview: the manifest line (P1-E)', () => {
     expect(buildReview({ profile, decision }).manifest).toBeUndefined();
   });
 });
+
+describe('buildReview: admission objects', () => {
+  const bundle = `
+apiVersion: v1
+kind: Namespace
+metadata: { name: oct-w }
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata: { name: widgets.example.io }
+spec: { group: example.io, names: { kind: Widget, plural: widgets }, scope: Namespaced, versions: [{ name: v1, served: true, storage: true }] }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: webhook, namespace: oct-w }
+spec: { selector: { app: oct-w } }
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingWebhookConfiguration
+metadata: { name: oct-w }
+webhooks:
+  - name: m.example.io
+    clientConfig: { service: { name: webhook, namespace: oct-w } }
+    rules: [{ apiGroups: [example.io], apiVersions: [v1], operations: [CREATE], resources: [widgets] }]
+    sideEffects: None
+    admissionReviewVersions: [v1]
+`;
+  const review = (yaml: string) => {
+    const profile = deriveProfile(yaml);
+    return buildReview({ profile, decision: evaluate(DEFAULT_POLICY, { toolId: 'oct-w', source: 'community', action: 'add', profile }) });
+  };
+
+  it('lists each admission object with what it checks, like the network and image sections', () => {
+    const m = review(bundle);
+    expect(m.admission).toEqual([
+      "MutatingWebhookConfiguration/oct-w: can change and check requests for widgets.example.io (the tool's own resources), through Service oct-w/webhook",
+    ]);
+    expect(m.level).toBe('cluster-write');
+    // The info finding stays off the findings list, as other info findings do.
+    expect(m.findings.map((f) => f.id)).not.toContain('admission-own-groups');
+    expect(review('apiVersion: v1\nkind: Namespace\nmetadata: { name: oct-w }\n').admission).toEqual([]);
+  });
+
+  it("says when one checks more than the tool's own resources (the high finding is on the list)", () => {
+    const m = review(bundle.replace('apiGroups: [example.io]', 'apiGroups: [""]').replace('resources: [widgets]', 'resources: [pods]'));
+    expect(m.admission).toEqual([
+      'MutatingWebhookConfiguration/oct-w: can\'t be installed: webhook m.example.io rules[0]: API group "" (the core group: pods, Secrets, ConfigMaps...) is not the group of a CustomResourceDefinition in this bundle; an admission object may check only the bundle\'s own resources',
+    ]);
+    expect(m.findings.map((f) => f.id)).toContain('admission-outside-own-groups');
+    expect(m.level).toBe('privileged');
+  });
+});

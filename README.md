@@ -6,7 +6,7 @@ This repository is the **storefront**: left-nav **Community Tools** and category
 
 - **Plugin ID:** `oct-storefront`
 - **OpenShift:** 4.22 (PatternFly 6)
-- **Images:** `quay.io/openshift-community-tools/oct-storefront:1.8.1-ocp4.22` (plugin UI; also publish `:1.8.1-ocp4.21`) and `quay.io/openshift-community-tools/oct-storefront-catalog:1.2.0-ocp4.22` / `-ocp4.21` (catalog-service; no webpack UI)
+- **Images:** `quay.io/openshift-community-tools/oct-storefront:1.9.0-ocp4.22` (plugin UI; also publish `:1.9.0-ocp4.21`) and `quay.io/openshift-community-tools/oct-storefront-catalog:1.2.0-ocp4.22` / `-ocp4.21` (catalog-service; no webpack UI)
 
 ## Install (one command)
 
@@ -39,7 +39,7 @@ Navigation uses `useNavigate` from `react-router-dom-v5-compat` (React Router v6
 
 ## Build an extension
 
-**[Building an OCT extension](docs/extension-standard.md)** is the guide for authors and their coding agents: how the pieces fit, choosing a shape (plugin-only, with a backend, with companions), the step-by-step path from an empty repository to an installed tool, testing, updates, a checklist and what CI checks. Start from [`docs/extension-template/`](docs/extension-template/) and the [`oct-hello-world`](https://github.com/openshift-community-tools/oct-hello-world) plugin scaffold. In short: your tool is its own console plugin in a repository named `oct-<name>`, its images are **public** and tagged `<semver>-ocp4.21` and `-ocp4.22`, tools with a backend or companions publish their own digest-pinned install bundle, and the catalog entry is one file here, `catalog/tools/oct-<name>.yaml`.
+**[Building an OCT extension](docs/extension-standard.md)** is the guide for authors and their coding agents: how the pieces fit, choosing a shape (plugin-only, with a backend, with companions), the step-by-step path from an empty repository to an installed tool, testing, updates, a checklist and what CI checks. Start from [`docs/extension-template/`](docs/extension-template/) and the [`oct-hello-world`](https://github.com/openshift-community-tools/oct-hello-world) plugin scaffold. In short: your tool is its own console plugin in a repository named `oct-<name>`, its images are **public** and tagged `<semver>-ocp4.21` and `-ocp4.22` (only the OpenShift minors it supports, if its catalog entry narrows them), tools with a backend or companions publish their own digest-pinned install bundle, and the catalog entry is one file here, `catalog/tools/oct-<name>.yaml`.
 
 ## Security
 

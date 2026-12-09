@@ -4,8 +4,11 @@
 # Verifies:
 #   1. Every image tag in community.yaml versions[] exists on the registry
 #   2. Every image tag in catalog/deploy/*.yaml exists on the registry
-#   3. Both OCP minors (4.21, 4.22) are present for each (tool, semver)
-#   4. The 4.21 row points at a -ocp4.21 tag and 4.22 at -ocp4.22
+#   3. Each (tool, semver) has a row for every catalog minor (4.21, 4.22) within the tool's
+#      spec.minOpenShift / spec.maxOpenShift (both when it sets neither), and none outside them
+#   4. The 4.21 row points at a -ocp4.21 tag and 4.22 at -ocp4.22; a packaged upstream
+#      project's rows (spec.upstream) instead name the plugin pinned as registry/repo:tag@sha256
+#      and are module-owned (deployURL and deploySHA256; security-check checks the image)
 #   5. Deploy YAML image tags match the newest catalog version for that tool among
 #      rows without a manifest of their own (module-owned rows bring their own bundle,
 #      so a bundled file stays at the last version that installs from it; each tool with such
@@ -18,6 +21,8 @@
 #   9. deploy/install.yaml's community-tools-cache and community-tools-external ConfigMaps
 #      carry no data (the storefront seeds the cache from its bundled catalog and writes
 #      the external tools list; data here would come back on every re-apply)
+#  10. spec.upstream, when set: git and issues are https URLs, author is a non-empty name
+#      (at most 100 characters), and nothing else (the storefront drops a block that isn't)
 #
 # Fails closed: a check that cannot run (bad YAML, missing Python module) stops the
 # script with a non-zero exit instead of reporting success. Catalog data reaches
@@ -42,7 +47,7 @@ CATALOG="$REPO_DIR/catalog/community.yaml"
 DEPLOY_DIR="$REPO_DIR/catalog/deploy"
 ACTIONS_TS="$REPO_DIR/src/utils/catalog-actions.ts"
 
-OCP_MINORS=("4.21" "4.22")
+OCP_MINORS=("4.21" "4.22")   # CATALOG_MINORS in scripts/module-bundle.ts, SUPPORTED in render-module-bundle.sh
 SKIP_REGISTRY=false
 SELF_ROW_REF_CHECK=true
 GEN_CHECK=true
@@ -111,15 +116,21 @@ with open(sys.argv[1]) as f:
         spec = doc.get('spec', {})
         versions = spec.get('versions', [])
         for v in versions:
+            openshift = v.get('openshift', [])
             tools.append({
                 'tool': name,
                 'version': v.get('version', ''),
-                'openshift': v.get('openshift', []),
+                'openshift': [str(m) for m in (openshift if isinstance(openshift, list) else [openshift])],
                 'image': v.get('image', ''),
                 'channel': v.get('channel', 'stable'),
                 # The row brings its own manifest (module-owned bundle, or inline); a
                 # blank deployYAML is none, as in the storefront.
                 'ownManifest': bool(v.get('deployURL') or str(v.get('deployYAML') or '').strip()),
+                'moduleOwned': bool(v.get('deployURL') and v.get('deploySHA256')),
+                # The tool's range of OpenShift minors, and whether it is a packaged upstream project.
+                'minOpenShift': str(spec.get('minOpenShift') or ''),
+                'maxOpenShift': str(spec.get('maxOpenShift') or ''),
+                'upstream': spec.get('upstream') is not None,
             })
 json.dump(tools, sys.stdout)
 PY
@@ -128,9 +139,17 @@ PY
 
 echo "── OCP minor completeness ──"
 
-MINOR_ISSUES=$(python3 - "$ROWS" <<'PY'
-import json, sys
+MINOR_ISSUES=$(python3 - "$ROWS" "${OCP_MINORS[@]}" <<'PY'
+import json, re, sys
 rows = json.load(open(sys.argv[1]))
+catalog_minors = sys.argv[2:]
+
+def minor(v):
+    m = re.match(r'^(\d+)\.(\d+)', str(v).strip())
+    return (int(m.group(1)), int(m.group(2))) if m else None
+
+# registry/repo:tag@sha256:<digest>, the registry named (as checkModuleBundle wants images pinned).
+PINNED = re.compile(r'^[^/@\s]*[.:][^/@\s]*/[^@\s]+:[^@/:\s]+@sha256:[0-9a-f]{64}$')
 
 groups = {}
 for r in rows:
@@ -138,17 +157,43 @@ for r in rows:
     groups.setdefault(key, []).append(r)
 
 issues = []
+bad_range = set()
 for (tool, ver), entries in sorted(groups.items()):
+    lo_text, hi_text = entries[0]['minOpenShift'], entries[0]['maxOpenShift']
+    lo, hi = minor(lo_text) if lo_text else None, minor(hi_text) if hi_text else None
+    if (lo_text and not lo) or (hi_text and not hi):
+        if tool not in bad_range:
+            issues.append(f'{tool}: spec.minOpenShift/maxOpenShift ({lo_text or "-"}..{hi_text or "-"}) is not <major>.<minor>')
+            bad_range.add(tool)
+        continue
+    within = lambda m: (lo is None or minor(m) >= lo) and (hi is None or minor(m) <= hi)
+    wanted = [m for m in catalog_minors if within(m)]
+    if not wanted:
+        if tool not in bad_range:
+            issues.append(f'{tool}: spec.minOpenShift/maxOpenShift ({lo_text or "-"}..{hi_text or "-"}) leaves none of the catalog\'s OpenShift minors ({", ".join(catalog_minors)})')
+            bad_range.add(tool)
+        continue
+
     minors = set()
     for e in entries:
         for m in e['openshift']:
             minors.add(m)
 
-    for expected in ['4.21', '4.22']:
+    for expected in wanted:
         if expected not in minors:
             issues.append(f'{tool} v{ver} has no openshift {expected} row')
+    for m in sorted(minors):
+        if minor(m) and not within(m):
+            issues.append(f'{tool} v{ver} has an openshift {m} row, outside the tool\'s spec.minOpenShift/maxOpenShift ({lo_text or "-"}..{hi_text or "-"})')
 
     for e in entries:
+        if e['upstream']:
+            # A packaged upstream project: the row names the plugin pinned, as its bundle has it.
+            if not e['moduleOwned']:
+                issues.append(f'{tool} v{ver}: a packaged upstream project (spec.upstream) releases module-owned bundles: set deployURL and deploySHA256')
+            if e['image'] and not PINNED.match(e['image']):
+                issues.append(f'{tool} v{ver} image={e["image"]}: a packaged upstream project\'s row names the plugin pinned as registry/repo:tag@sha256:<digest> (as the render script prints it)')
+            continue
         for m in e['openshift']:
             expected_suffix = f'-ocp{m}'
             if e['image'] and not e['image'].endswith(expected_suffix):
@@ -164,7 +209,7 @@ if [[ -n "$MINOR_ISSUES" ]]; then
     error "$msg"
   done <<< "$MINOR_ISSUES"
 else
-  green "All (tool, version) pairs have both OCP minor rows with correct tag suffixes"
+  green "Every (tool, version) has a row for each OpenShift minor it supports, with the right image"
 fi
 
 # ── 3. Collect all image references ──────────────────────────────────
@@ -172,13 +217,15 @@ fi
 echo ""
 echo "── Image references ──"
 
-# From catalog versions[]
+# From catalog versions[]. A reference with a tag and a digest (a packaged upstream
+# project's rows) is looked up by its digest: skopeo refuses references with both, and
+# security-check checks that the tag still names that digest.
 CATALOG_IMAGES=$(python3 - "$ROWS" <<'PY' | sort -u
-import json, sys
+import json, re, sys
 rows = json.load(open(sys.argv[1]))
 for r in rows:
     if r['image']:
-        print(r['image'])
+        print(re.sub(r':[^@/:]+(@sha256:[0-9a-f]{64})$', r'\1', r['image']))
 PY
 )
 
@@ -355,6 +402,58 @@ PY
       error "$tool: Add fails on unsupported kind(s) $kinds (add them to KIND_MODELS in k8s-models.ts)"
     fi
   done <<< "$KIND_ISSUES"
+fi
+
+# ── 7b. Packaged upstream projects (spec.upstream) ──────────────────
+
+echo ""
+echo "── Packaged upstream projects ──"
+
+UPSTREAM_ISSUES=$(python3 - "$CATALOG" <<'PY'
+import re, sys, yaml
+from urllib.parse import urlsplit
+
+def https(v):
+    if not isinstance(v, str) or v != v.strip():
+        return False
+    try:
+        u = urlsplit(v)
+        return u.scheme == 'https' and bool(u.hostname) and u.username is None and u.password is None
+    except ValueError:
+        return False
+
+for d in yaml.safe_load_all(open(sys.argv[1])):
+    if not d or 'metadata' not in d:
+        continue
+    name = d['metadata'].get('name')
+    up = (d.get('spec') or {}).get('upstream')
+    if up is None:
+        continue
+    if not isinstance(up, dict):
+        print(f'BAD {name} spec.upstream must be a mapping with git, author and issues')
+        continue
+    extra = sorted(set(up) - {'git', 'author', 'issues'})
+    if extra:
+        print(f'BAD {name} spec.upstream has unknown keys: {", ".join(map(str, extra))} (only git, author, issues)')
+    for key in ('git', 'issues'):
+        if not https(up.get(key)):
+            print(f'BAD {name} spec.upstream.{key} must be an https URL (got {up.get(key)!r})')
+    author = up.get('author')
+    # Controls and invisible format characters (bidi overrides and isolates, zero-width...): HIDDEN_CHARS in parse-tools.ts.
+    hidden = r'[\x00-\x1f\x7f-\x9f\xad\u0600-\u0605\u061c\u06dd\u070f\u0890\u0891\u08e2\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb\U000e0001\U000e0020-\U000e007f]'
+    if not isinstance(author, str) or not author.strip() or len(author.strip()) > 100 or re.search(hidden, author):
+        print(f'BAD {name} spec.upstream.author must be a non-empty name of at most 100 characters, without control or invisible formatting characters (got {author!r})')
+    else:
+        print(f'OK {name} by {author.strip()} ({up.get("git")})')
+PY
+)
+if [[ -z "$UPSTREAM_ISSUES" ]]; then
+  green "no tool sets spec.upstream"
+else
+  while read -r status tool rest; do
+    if [[ "$status" == "OK" ]]; then green "$tool: packaged upstream project, $rest"
+    else error "$tool: $rest"; fi
+  done <<< "$UPSTREAM_ISSUES"
 fi
 
 # ── 8. Storefront lists its own version ─────────────────────────────

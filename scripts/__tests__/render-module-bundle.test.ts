@@ -76,6 +76,8 @@ function setup(opts: Opts = {}) {
   const mod = join(base, 'module');
   const stub = join(base, 'stub');
   cpSync(join(ROOT, 'scripts', 'render-module-bundle.sh'), join(sf, 'scripts', 'render-module-bundle.sh'));
+  // The kind map the rows' minStorefront comes from (the script refuses to guess without it).
+  cpSync(join(ROOT, 'src', 'utils', 'k8s-models.ts'), join(sf, 'src', 'utils', 'k8s-models.ts'));
   mkdirSync(join(mod, 'deploy'), { recursive: true });
   mkdirSync(join(stub, 'bin'), { recursive: true });
   writeFileSync(join(stub, 'bin', 'skopeo'), STUB);
@@ -208,7 +210,7 @@ describe('render-module-bundle.sh', () => {
 
     const missing = Object.fromEntries(PUBLISHED.filter((p) => !p.endsWith('oct-x:1.3.0-ocp4.21')).map((p) => [p, manifestOf(p)]));
     const m = setup({ registry: missing }).run();
-    expect(m.err).toContain(`${Q}/oct-x:1.3.0-ocp4.21 does not exist or is not public (publish both minors)`);
+    expect(m.err).toContain(`${Q}/oct-x:1.3.0-ocp4.21 does not exist or is not public (publish every minor the release serves: 4.21 4.22)`);
     expect(m.code).toBe(1);
   });
 
@@ -309,5 +311,77 @@ describe('render-module-bundle.sh', () => {
     const self = setup().run('--out', 'deploy/namespace.yaml');
     expect(self.err).toContain('is the output: never render the bundle from itself');
     expect(self.code).toBe(1);
+  });
+
+  it('--minors: a release for some OpenShift minors needs only their tags, and prints only their rows', () => {
+    const only422 = Object.fromEntries(PUBLISHED.filter((p) => p.endsWith('-ocp4.22')).map((p) => [p, manifestOf(p)]));
+    const { run, commitBundle } = setup({ registry: only422 });
+    expect(run().err).toContain('does not exist or is not public (publish every minor the release serves: 4.21 4.22)');
+    expect(run('--minors', '4.22').code).toBe(0);
+    commitBundle();
+    const rows = run('--minors', '4.22');
+    expect(rows.code).toBe(0);
+    expect(rows.out).toContain(`      openshift: ["4.22"]\n      image: ${Q}/oct-x:1.3.0-ocp4.22\n`);
+    expect(rows.out).not.toContain('openshift: ["4.21"]');
+    // The same bundle for both minors: --minors changes the checks and the rows, never the bytes.
+    const both = setup();
+    expect(both.run('--minors', '4.21,4.22').code).toBe(0);
+    const again = setup();
+    expect(again.run().code).toBe(0);
+    expect(sha(both.bundle())).toBe(sha(again.bundle()));
+  });
+
+  it('--minors refuses a minor the catalog does not support', () => {
+    const r = setup().run('--minors', '4.20');
+    expect(r.err).toContain('--minors: 4.20 is not an OpenShift minor the catalog supports (4.21 4.22)');
+    expect(r.code).toBe(1);
+  });
+
+  it("--upstream: the plugin is the plugin container's image, from any registry and with the upstream's tag; rows name it pinned", () => {
+    const upstream = 'docker.io/upstream-org/console-plugin:v0.3.0';
+    const registry = { ...Object.fromEntries(PUBLISHED.map((r) => [r, manifestOf(r)])), [upstream]: manifestOf(upstream) };
+    const { run, commitBundle, bundle } = setup({ plugin: upstream, registry });
+    // Without --upstream it isn't the tool's plugin image.
+    expect(run().err).toContain('no plugin image .../oct-x:<semver>-ocp<minor> in the manifests');
+    const r = run('--upstream');
+    expect(r.err).toBe('');
+    expect(r.code).toBe(0);
+    expect(bundle().toString()).toContain(`image: ${upstream}@${digestOf(upstream)}\n`);
+    const commit = commitBundle();
+    const rows = run('--upstream', '--minors', '4.22');
+    expect(rows.code).toBe(0);
+    expect(rows.out).toContain(
+      `    - version: "1.3.0"\n      channel: stable\n      openshift: ["4.22"]\n      image: ${upstream}@${digestOf(upstream)}\n      gitRef: v1.3.0\n      deployURL: ${ROWS_URL(commit)}\n`,
+    );
+    expect(rows.out).not.toContain('openshift: ["4.21"]');
+  });
+
+  it('--upstream needs the plugin Deployment (--plugin, default --tool) with a container named plugin; --plugin needs --upstream', () => {
+    const r = setup().run('--upstream', '--plugin', 'chronos');
+    expect(r.err).toContain('no plugin image: --upstream needs one Deployment chronos with a container named plugin');
+    expect(r.code).toBe(1);
+    const p = setup().run('--plugin', 'chronos');
+    expect(p.err).toContain('--plugin only applies with --upstream');
+    expect(p.code).toBe(1);
+  });
+
+  it("prints the minStorefront the bundle's newest kind needs (KIND_SINCE in this storefront: admission objects, 1.9.0)", () => {
+    const { sf, mod, git, run, runWith, commitBundle } = setup();
+    const vap = 'apiVersion: admissionregistration.k8s.io/v1\nkind: ValidatingAdmissionPolicy\nmetadata: { name: oct-x }\nspec: {}\n';
+    writeFileSync(join(mod, 'deploy', 'policy.yaml'), vap);
+    git('add', '.');
+    git('commit', '-q', '-m', 'policy');
+    const sources = ['deploy/namespace.yaml', 'deploy/deployment.yaml', 'deploy/policy.yaml'];
+    expect(runWith(sources).code).toBe(0);
+    commitBundle();
+    const rows = runWith(sources);
+    expect(rows.code).toBe(0);
+    expect(rows.out).toContain('minStorefront: "1.9.0"');
+    expect(rows.out).not.toContain('minStorefront: "1.7.0"');
+    // Without the kind map it refuses instead of printing a minStorefront that may be too old.
+    rmSync(join(sf, 'src', 'utils', 'k8s-models.ts'));
+    const blind = run();
+    expect(blind.err).toContain("can't read KIND_SINCE from");
+    expect(blind.code).toBe(1);
   });
 });

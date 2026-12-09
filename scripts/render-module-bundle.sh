@@ -2,7 +2,8 @@
 # render-module-bundle.sh — the digest-pinned deploy/bundle.yaml of a module-owned release
 # (docs/extension-standard.md "Release", AGENTS.md "Module-owned bundles").
 #
-# Run it from the module's checkout, after the release images for both minors are public:
+# Run it from the module's checkout, after the release images for every OpenShift minor the
+# release serves (both, unless --minors) are public:
 #   <storefront>/scripts/render-module-bundle.sh --tool oct-storage-bench --version 0.2.1 \
 #     deploy/namespace.yaml deploy/rbac.yaml deploy/service.yaml deploy/deployment.yaml \
 #     deploy/consoleplugin.yaml deploy/networkpolicy.yaml
@@ -15,15 +16,16 @@
 #
 # Catalog rows point at the commit that holds the bundle, so: commit deploy/bundle.yaml
 # alone and run the same command again. When HEAD's deploy/bundle.yaml is exactly what it
-# renders, it prints the rows for both OpenShift minors, with deployURL at that commit.
+# renders, it prints a row for each OpenShift minor it serves, with deployURL at that commit.
 # Then tag v<version> on that commit.
 #
 # It refuses (exit 1):
 #   - an image that isn't registry/repo:tag (no tag, :latest, or already pinned: manifests
 #     keep tags), doesn't exist or isn't public;
-#   - an -ocp<minor> tag whose other minor is missing or another build: one bundle serves
-#     both minors;
-#   - no plugin image .../<tool>:<semver>-ocp<minor>;
+#   - an -ocp<minor> tag whose counterpart for another minor it serves is missing or another
+#     build: one bundle serves every minor;
+#   - no plugin image .../<tool>:<semver>-ocp<minor> (with --upstream: no container named
+#     plugin in the plugin Deployment);
 #   - release mistakes: a plugin image of another version than --version, a tag v<version>
 #     (here or on origin) that isn't on the commit holding this bundle, a branch named
 #     v<version> on origin, manifests that aren't committed. --preview only warns about
@@ -39,6 +41,15 @@
 #   --repo <name>      repository under github.com/openshift-community-tools (default: --tool)
 #   --out <file>       where to write the bundle, relative to the repository root (default:
 #                      deploy/bundle.yaml); the rows always point at deploy/bundle.yaml
+#   --minors "<m> ..." the OpenShift minors the release serves, separated by spaces or commas
+#                      (default: every minor the catalog supports, 4.21 and 4.22); match the
+#                      tool's spec.minOpenShift and spec.maxOpenShift
+#   --upstream         a packaged upstream project (spec.upstream): the plugin image is the
+#                      container named plugin in the Deployment named --plugin, from any
+#                      registry, with any release tag (not checked against <semver>-ocp<minor>
+#                      or --version); the rows' image is that image pinned (tag@sha256)
+#   --plugin <name>    with --upstream: the plugin Deployment, named after spec.consolePlugin
+#                      (default: --tool)
 #   --preview          see above
 
 set -euo pipefail
@@ -48,11 +59,12 @@ export PYTHONSAFEPATH=1
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 STOREFRONT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-MINORS=("4.21" "4.22")   # OCP_MINORS in validate-catalog.sh
-MIN_STOREFRONT="1.7.0"   # MODULE_MIN_STOREFRONT in scripts/module-bundle.ts
+SUPPORTED=("4.21" "4.22")   # OCP_MINORS in validate-catalog.sh, CATALOG_MINORS in scripts/module-bundle.ts
+MIN_STOREFRONT="1.7.0"   # MODULE_MIN_STOREFRONT in scripts/module-bundle.ts; newer when a kind needs it (KIND_SINCE)
 BUNDLE_PATH="deploy/bundle.yaml"
 
 TOOL="" VERSION="" REPO="" OUT="$BUNDLE_PATH" PREVIEW=false WARNED=false
+MINORS_ARG="" UPSTREAM=false PLUGIN_NAME=""
 SOURCES=()
 
 die()  { printf 'render-module-bundle: %s\n' "$1" >&2; exit 1; }
@@ -62,11 +74,15 @@ release_check() { if $PREVIEW; then warn "$1 (--preview)"; else die "$1"; fi; }
 
 while (($#)); do
   case "$1" in
-    --tool|--version|--repo|--out)
+    --tool|--version|--repo|--out|--minors|--plugin)
       (($# >= 2)) || die "$1 needs a value"
-      case "$1" in --tool) TOOL=$2 ;; --version) VERSION=$2 ;; --repo) REPO=$2 ;; --out) OUT=$2 ;; esac
+      case "$1" in
+        --tool) TOOL=$2 ;; --version) VERSION=$2 ;; --repo) REPO=$2 ;; --out) OUT=$2 ;;
+        --minors) MINORS_ARG=$2 ;; --plugin) PLUGIN_NAME=$2 ;;
+      esac
       shift 2 ;;
     --preview) PREVIEW=true; shift ;;
+    --upstream) UPSTREAM=true; shift ;;
     -h|--help) sed -n '2,/^$/s/^# \{0,1\}//p' "$0"; exit 0 ;;
     -*) die "unknown option $1" ;;
     *) SOURCES+=("$1"); shift ;;
@@ -77,6 +93,24 @@ done
 [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "--version <x.y.z> is required"
 REPO=${REPO:-$TOOL}
 [[ "$REPO" =~ ^[A-Za-z0-9._-]+$ ]] || die "--repo must be a repository name"
+# The minors this release serves, in the catalog's order.
+MINORS=()
+if [[ -n "$MINORS_ARG" ]]; then
+  read -ra WANTED <<<"${MINORS_ARG//,/ }"
+  ((${#WANTED[@]})) || die "--minors needs at least one OpenShift minor (${SUPPORTED[*]})"
+  for w in "${WANTED[@]}"; do
+    [[ " ${SUPPORTED[*]} " == *" $w "* ]] || die "--minors: $w is not an OpenShift minor the catalog supports (${SUPPORTED[*]})"
+  done
+  for m in "${SUPPORTED[@]}"; do [[ " ${WANTED[*]} " != *" $m "* ]] || MINORS+=("$m"); done
+else
+  MINORS=("${SUPPORTED[@]}")
+fi
+if $UPSTREAM; then
+  PLUGIN_NAME=${PLUGIN_NAME:-$TOOL}
+  [[ "$PLUGIN_NAME" =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ ]] || die "--plugin must be a Deployment name"
+else
+  [[ -z "$PLUGIN_NAME" ]] || die "--plugin only applies with --upstream (otherwise the plugin image is .../$TOOL:<semver>-ocp<minor>)"
+fi
 ((${#SOURCES[@]})) || die "no manifests given (deploy/*.yaml, in apply order)"
 for f in "${SOURCES[@]}"; do [[ -f "$f" ]] || die "no such manifest: $f"; done
 command -v skopeo >/dev/null || die "skopeo not found"
@@ -203,6 +237,34 @@ elif mode == "pin":
         if node.value != f"{name}@{pins.get(name)}":
             fail(f"couldn't pin {node.value}")
     open(bundle_path, "w", encoding="utf-8", newline="\n").write(text)
+elif mode == "plugin":
+    # --upstream: the image of the container named plugin in the Deployment named after the plugin.
+    joined_path, name = args
+    found = []
+    for doc in yaml.safe_load_all(open(joined_path, encoding="utf-8")):
+        if not (isinstance(doc, dict) and doc.get("kind") == "Deployment" and (doc.get("metadata") or {}).get("name") == name):
+            continue
+        pod = ((doc.get("spec") or {}).get("template") or {}).get("spec") or {}
+        found += [c.get("image") for c in pod.get("containers") or [] if isinstance(c, dict) and c.get("name") == "plugin"]
+    if len(found) != 1 or not isinstance(found[0], str):
+        fail(f"no plugin image: --upstream needs one Deployment {name} with a container named plugin")
+    print(found[0])
+elif mode == "minstorefront":
+    # The rows' minStorefront: the default, or the release that first applies a newer kind the
+    # bundle has (KIND_SINCE in this storefront's src/utils/k8s-models.ts; bundleMinStorefront).
+    # Fails closed: without the map the rows could name a storefront too old for the bundle.
+    joined_path, models_ts, minimum = args
+    key = lambda v: tuple(int(x) for x in v.split("."))
+    try:
+        src = open(models_ts, encoding="utf-8").read()
+        block = src[src.index("export const KIND_SINCE"):]
+        since = dict(re.findall(r"^\s*(\w+):\s*'(\d+\.\d+\.\d+)'", block[: block.index("};")], re.M))
+    except (OSError, ValueError) as e:
+        fail(f"can't read KIND_SINCE from {models_ts} ({e}); run the script from an oct-storefront checkout")
+    if not since:
+        fail(f"no KIND_SINCE entries in {models_ts}; run the script from an oct-storefront checkout")
+    kinds = {d.get("kind") for d in yaml.safe_load_all(open(joined_path, encoding="utf-8")) if isinstance(d, dict)}
+    print(max([minimum] + [since[k] for k in kinds if k in since], key=key))
 elif mode == "sha256":
     print(hashlib.sha256(open(args[0], "rb").read()).hexdigest())
 PY
@@ -220,7 +282,9 @@ digest() {
   printf 'sha256:%s\n' "$h"
 }
 
-PLUGIN=""
+PLUGIN="" PLUGIN_DIGEST=""
+# A packaged upstream project's plugin is the container named plugin, whatever its image's name.
+if $UPSTREAM; then PLUGIN=$(python3 -c "$PY" plugin "$WORK/joined.yaml" "$PLUGIN_NAME") || exit 1; fi
 : >"$WORK/pins"
 while IFS= read -r image; do
   d=$(digest "$image") || die "$image does not exist or is not public: $(head -1 "$WORK/err")"
@@ -228,11 +292,15 @@ while IFS= read -r image; do
     for minor in "${MINORS[@]}"; do
       other="${image%-ocp*}-ocp$minor"
       [[ "$other" == "$image" ]] && continue
-      o=$(digest "$other") || die "$image: $other does not exist or is not public (publish both minors)"
-      [[ "$o" == "$d" ]] || die "$image and $other are different builds ($d, $o): one bundle serves both minors, so tag one build twice"
+      o=$(digest "$other") || die "$image: $other does not exist or is not public (publish every minor the release serves: ${MINORS[*]})"
+      [[ "$o" == "$d" ]] || die "$image and $other are different builds ($d, $o): one bundle serves every minor, so tag one build for each"
     done
   fi
   printf '%s %s\n' "$image" "$d" >>"$WORK/pins"
+  if $UPSTREAM; then
+    [[ "$image" != "$PLUGIN" ]] || PLUGIN_DIGEST=$d
+    continue
+  fi
   repo=${image%:*}
   if [[ "${repo##*/}" == "$TOOL" ]]; then
     [[ -z "$PLUGIN" ]] || die "two plugin images: $PLUGIN and $image"
@@ -240,13 +308,18 @@ while IFS= read -r image; do
   fi
 done <"$WORK/images"
 
-[[ -n "$PLUGIN" ]] || die "no plugin image .../$TOOL:<semver>-ocp<minor> in the manifests"
-PLUGIN_REPO=${PLUGIN%:*}
-PLUGIN_TAG=${PLUGIN##*:}
-[[ "$PLUGIN_TAG" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+-ocp[0-9]+\.[0-9]+$ ]] || die "plugin image $PLUGIN: the tag must be <semver>-ocp<minor>"
-[[ "${PLUGIN_TAG%-ocp*}" == "$VERSION" ]] || release_check "plugin image $PLUGIN is not version $VERSION (point deploy/ at the release's images)"
+if $UPSTREAM; then
+  [[ -n "$PLUGIN_DIGEST" ]] || die "couldn't pin the plugin image $PLUGIN"
+else
+  [[ -n "$PLUGIN" ]] || die "no plugin image .../$TOOL:<semver>-ocp<minor> in the manifests"
+  PLUGIN_REPO=${PLUGIN%:*}
+  PLUGIN_TAG=${PLUGIN##*:}
+  [[ "$PLUGIN_TAG" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+-ocp[0-9]+\.[0-9]+$ ]] || die "plugin image $PLUGIN: the tag must be <semver>-ocp<minor>"
+  [[ "${PLUGIN_TAG%-ocp*}" == "$VERSION" ]] || release_check "plugin image $PLUGIN is not version $VERSION (point deploy/ at the release's images)"
+fi
 
 python3 -c "$PY" pin "$WORK/joined.yaml" "$WORK/pins" "$WORK/bundle.yaml" || exit 1
+MIN_STOREFRONT=$(python3 -c "$PY" minstorefront "$WORK/joined.yaml" "$STOREFRONT_DIR/src/utils/k8s-models.ts" "$MIN_STOREFRONT") || exit 1
 SHA=$(python3 -c "$PY" sha256 "$WORK/bundle.yaml")
 
 # ── The commit the rows point at, and the tag ────────────────────────
@@ -288,11 +361,14 @@ fi
 URL="https://raw.githubusercontent.com/openshift-community-tools/$REPO/$COMMIT/$BUNDLE_PATH"
 printf '\nCatalog rows: add them at the top of spec.versions in catalog/tools/%s.yaml and run scripts/gen-catalog.py.\n\n' "$TOOL"
 for minor in "${MINORS[@]}"; do
+  # A packaged upstream project's rows name the plugin as the bundle pins it (storefront 1.7
+  # runs the row's image; a digest reference is kept as it is).
+  if $UPSTREAM; then row_image="$PLUGIN@$PLUGIN_DIGEST"; else row_image="$PLUGIN_REPO:$VERSION-ocp$minor"; fi
   cat <<ROW
     - version: "$VERSION"
       channel: stable
       openshift: ["$minor"]
-      image: $PLUGIN_REPO:$VERSION-ocp$minor
+      image: $row_image
       gitRef: v$VERSION
       deployURL: $URL
       deploySHA256: "$SHA"

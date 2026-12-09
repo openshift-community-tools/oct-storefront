@@ -17,13 +17,18 @@
  * Without the API's sha, 1.8 clusters still pin the rows their own catalog has, but not
  * module releases that came out after their storefront.
  *
+ * spec.upstream (a packaged upstream project's author and links, shown on tiles): an API
+ * value must be the catalog's, and valid as the storefront parses it. A missing one, where
+ * the catalog has one, fails from worker 1.5.0 (API_UPSTREAM_SINCE), when /health is
+ * unreadable, or when any extension carries one; before that it is a note.
+ *
  *   yarn check-api [url]    default https://api.octools.net/v1/catalog
  */
 import { execFileSync } from 'child_process';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { CommunityTool, compareSemver, imageForRow, openshiftList, ToolVersion } from '../src/utils/catalog-types';
-import { parseToolList } from '../src/utils/parse-tools';
+import { parseToolList, parseUpstream } from '../src/utils/parse-tools';
 
 type ApiRow = {
   version?: unknown;
@@ -38,6 +43,8 @@ type ApiRow = {
 
 /** The first worker release whose catalog carries deploySHA256 (octools-stats-worker schema v7). */
 export const API_SHA_SINCE = '1.4.0';
+/** The first worker release whose catalog is to carry spec.upstream (schema v8, not released yet). */
+export const API_UPSTREAM_SINCE = '1.5.0';
 
 export type ApiCheckOptions = {
   /** The API's version (/health). Unknown (unset) counts as API_SHA_SINCE or newer. */
@@ -45,7 +52,7 @@ export type ApiCheckOptions = {
   /** Collects what is worth saying but doesn't fail. */
   notes?: string[];
 };
-type Api = { extensions?: { id?: unknown; versions?: ApiRow[] }[] };
+type Api = { extensions?: { id?: unknown; versions?: ApiRow[]; upstream?: unknown }[] };
 
 const str = (v: unknown) => (typeof v === 'string' ? v : v === undefined || v === null ? '' : String(v));
 
@@ -57,12 +64,26 @@ export function apiProblems(tools: CommunityTool[], api: unknown, opts: ApiCheck
   // A sha on any API row proves the API carries the field, whatever /health says.
   const apiHasSha = exts.some((e) => (Array.isArray(e?.versions) ? e.versions : []).some((r) => str(r?.deploySHA256 ?? r?.deploySha256)));
   const shaRequired = !opts.apiVersion || apiHasSha || compareSemver(opts.apiVersion, API_SHA_SINCE) >= 0;
+  const apiHasUpstream = exts.some((e) => e?.upstream !== undefined && e?.upstream !== null);
+  const upstreamRequired = !opts.apiVersion || apiHasUpstream || compareSemver(opts.apiVersion, API_UPSTREAM_SINCE) >= 0;
+  const upText = (u: { git: string; author: string; issues: string }) => `${u.author}, ${u.git}, ${u.issues}`;
   for (const ext of exts) {
     const id = str(ext?.id);
     const tool = tools.find((t) => t.metadata.name === id);
     if (!tool) {
       problems.push(`${id || '(no id)'}: the API serves a tool the catalog doesn't have`);
       continue;
+    }
+    const catalogUp = tool.spec.upstream;
+    if (ext.upstream !== undefined && ext.upstream !== null) {
+      const apiUp = parseUpstream(ext.upstream);
+      if (!apiUp) problems.push(`${id}: the API serves a spec.upstream the storefront would drop (not https URLs and an author)`);
+      else if (!catalogUp) problems.push(`${id}: the API serves a spec.upstream the catalog doesn't have (${upText(apiUp)})`);
+      else if (upText(apiUp) !== upText(catalogUp)) problems.push(`${id}: the API's spec.upstream (${upText(apiUp)}) is not the catalog's (${upText(catalogUp)})`);
+    } else if (catalogUp) {
+      const missing = `${id}: the API doesn't serve the catalog's spec.upstream (re-seed the tool)`;
+      if (upstreamRequired) problems.push(missing);
+      else opts.notes?.push(`${missing}; accepted while the API is older than ${API_UPSTREAM_SINCE} (${opts.apiVersion})`);
     }
     for (const r of Array.isArray(ext.versions) ? ext.versions : []) {
       const version = str(r.version);

@@ -124,6 +124,22 @@ describe('ownershipReport', () => {
     expect(r.conflicts).toHaveLength(1);
   });
 
+  it('an existing admission object without this tool\'s label is a conflict, even for an installed tool', () => {
+    for (const installed of [false, true]) {
+      const r = ownershipReport(
+        [lo('ValidatingAdmissionPolicyBinding', 'oct-image-rules', undefined, ''), lo('ValidatingWebhookConfiguration', 'oct-x', undefined, 'oct-x')],
+        'oct-x',
+        installed,
+      );
+      expect(r.conflicts).toEqual([
+        "ValidatingAdmissionPolicyBinding/oct-image-rules already exists and isn't labelled as this tool's. A tool never takes over an existing admission object: give it a name of its own.",
+      ]);
+      // No "oc label" hint: following it would hand the pack's binding to the tool.
+      expect(r.conflicts.join(' ')).not.toContain('oc label');
+      expect(r.unlabelled).toEqual([]);
+    }
+  });
+
   it('objects that could not be read are not classified', () => {
     const r = ownershipReport([{ doc: obj('ClusterRole', 'r'), error: 'forbidden' }], 'oct-x', false);
     expect(r).toEqual({ conflicts: [], unlabelled: [], foreignNamespaces: [] });
@@ -228,6 +244,77 @@ spec: { backend: { type: Service, service: { name: oct-x, namespace: oct-x, port
     put('ClusterRole', 'oct-x', undefined, { metadata: { name: 'oct-x', labels: { [EXTENSION_LABEL]: 'oct-other' } } });
     const prep = await prepareInstall(tool(BUNDLE), tool(BUNDLE).spec.versions![0], '4.22', 'add');
     expect(prep.problems).toEqual([expect.stringMatching(/^ClusterRole\/oct-x already exists and belongs to another tool/)]);
+  });
+
+  it("lists admission objects beyond the tool's own CRDs as problems, as the apply engine refuses them", async () => {
+    const webhook = (service: string) => `
+apiVersion: v1
+kind: Namespace
+metadata: { name: oct-x }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: hook, namespace: oct-x }
+spec: { selector: { app: hook } }
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+metadata: { name: oct-x }
+webhooks:
+  - name: v.example.io
+    clientConfig: { service: { name: ${service}, namespace: oct-x } }
+    rules: [{ apiGroups: [""], apiVersions: [v1], operations: [CREATE], resources: [secrets] }]
+    sideEffects: None
+    admissionReviewVersions: [v1]
+`;
+    const prep = await prepareInstall(tool(webhook('hook')), tool(webhook('hook')).spec.versions![0], '4.22', 'add');
+    expect(prep.problems).toEqual([
+      expect.stringMatching(
+        /^ValidatingWebhookConfiguration\/oct-x: webhook v\.example\.io rules\[0\]: API group "" .*\. Admission objects may check only the tool's own CustomResourceDefinitions\.$/,
+      ),
+    ]);
+    expect(prep.profile.level).toBe('privileged');
+  });
+
+  it("refuses admission objects on a CRD already on the cluster that isn't this tool's; accepts the tool's own (an update)", async () => {
+    const yaml = `
+apiVersion: v1
+kind: Namespace
+metadata: { name: oct-x }
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata: { name: widgets.example.io }
+spec: { group: example.io, names: { kind: Widget, plural: widgets }, scope: Namespaced, versions: [{ name: v1, served: true, storage: true }] }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: hook, namespace: oct-x }
+spec: { selector: { app: hook } }
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+metadata: { name: oct-x }
+webhooks:
+  - name: v.example.io
+    clientConfig: { service: { name: hook, namespace: oct-x } }
+    rules: [{ apiGroups: [example.io], apiVersions: [v1], operations: [CREATE], resources: [widgets] }]
+    sideEffects: None
+    admissionReviewVersions: [v1]
+`;
+    put('CustomResourceDefinition', 'widgets.example.io', undefined);
+    let prep = await prepareInstall(tool(yaml), tool(yaml).spec.versions![0], '4.22', 'add');
+    expect(prep.problems).toEqual([
+      "CustomResourceDefinition/widgets.example.io already exists and isn't labelled as this tool's. This tool's admission objects or conversion webhook would check resources it doesn't own, so it can't be installed here.",
+    ]);
+    // Labelled for another tool: the ownership conflict says so once.
+    put('CustomResourceDefinition', 'widgets.example.io', undefined, { metadata: { name: 'widgets.example.io', labels: { [EXTENSION_LABEL]: 'oct-other' } } });
+    prep = await prepareInstall(tool(yaml), tool(yaml).spec.versions![0], '4.22', 'add');
+    expect(prep.problems).toEqual([expect.stringMatching(/^CustomResourceDefinition\/widgets\.example\.io already exists and belongs to another tool/)]);
+    put('CustomResourceDefinition', 'widgets.example.io', undefined, { metadata: { name: 'widgets.example.io', labels: { [EXTENSION_LABEL]: 'oct-x' } } });
+    put('Namespace', 'oct-x', undefined, { metadata: { name: 'oct-x', labels: { [EXTENSION_LABEL]: 'oct-x' } } });
+    prep = await prepareInstall(tool(yaml), tool(yaml).spec.versions![0], '4.22', 'update');
+    expect(prep.problems).toEqual([]);
   });
 
   it('forces the review screen when it takes over unlabelled objects, whatever the policy', async () => {
@@ -348,9 +435,19 @@ metadata: { name: oct-x }
       ClusterRole: [obj('ClusterRole', 'oct-x', undefined, 'oct-x'), obj('ClusterRole', 'oct-x-broad', undefined, 'oct-x')],
       ClusterRoleBinding: [obj('ClusterRoleBinding', 'oct-x-broad', undefined, 'oct-x')],
       Deployment: [obj('Deployment', 'old-backend', 'oct-x', 'oct-x')],
+      // A dropped webhook keeps intercepting the tool's resources: the admin must hear of it.
+      ValidatingWebhookConfiguration: [obj('ValidatingWebhookConfiguration', 'oct-x-old', undefined, 'oct-x')],
     };
     let prep = await prepareInstall(tool(BUNDLE), tool(BUNDLE).spec.versions![0], '4.22', 'update');
-    expect(prep.leftInPlace).toEqual(['ClusterRole/oct-x-broad', 'ClusterRoleBinding/oct-x-broad', 'Deployment/old-backend in oct-x']);
+    expect(prep.leftInPlace).toEqual([
+      'ClusterRole/oct-x-broad',
+      'ClusterRoleBinding/oct-x-broad',
+      'Deployment/old-backend in oct-x',
+      'ValidatingWebhookConfiguration/oct-x-old',
+    ]);
+    expect(vi.mocked(k8sListItems).mock.calls.map((c) => c[0].model.kind)).toEqual(
+      expect.arrayContaining(['MutatingWebhookConfiguration', 'ValidatingWebhookConfiguration', 'ValidatingAdmissionPolicy', 'ValidatingAdmissionPolicyBinding']),
+    );
     const selector = vi.mocked(k8sListItems).mock.calls[0][0].queryParams.labelSelector;
     expect(selector).toEqual({ matchLabels: { [EXTENSION_LABEL]: 'oct-x' } });
 

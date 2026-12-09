@@ -58,10 +58,12 @@ backends:
 });
 
 describe('admission pack status', () => {
+  const PACK = { 'app.kubernetes.io/part-of': 'oct-storefront' };
   const all = (actions: string[]) =>
     ADMISSION_POLICIES.map((policyName) => ({
       policyName,
       validationActions: actions,
+      labels: PACK,
     }));
 
   it('maps validationActions to a mode', () => {
@@ -89,9 +91,18 @@ describe('admission pack status', () => {
 
   it('reports a pack from before oct-scc-role-bindings as partial', () => {
     const old = ['oct-no-broad-role-bindings', 'oct-image-rules', 'oct-route-approval', 'oct-scc-changes', 'oct-protect-security-config'];
-    const s = admissionStatus(old.map((policyName) => ({ policyName, validationActions: ['Deny', 'Audit'] })));
+    const s = admissionStatus(old.map((policyName) => ({ policyName, validationActions: ['Deny', 'Audit'], labels: PACK })));
     expect(s.state).toBe('partial');
     expect(s.policies.find((p) => p.name === 'oct-scc-role-bindings')?.mode).toBe('missing');
+  });
+
+  it("counts only the pack's own bindings: its label, and no extension label", () => {
+    // A tool's binding of a pack policy's name, or an unlabelled one created by hand, never makes the pack look installed.
+    const forged = all(['Deny']).map((b) => ({ ...b, labels: { ...PACK, 'communitytools.io/extension': 'oct-x' } }));
+    expect(admissionStatus(forged).state).toBe('not-installed');
+    expect(admissionStatus(all(['Deny']).map((b) => ({ ...b, labels: {} }))).state).toBe('not-installed');
+    // With the real pack in Warn, a forged enforcing binding doesn't change what the page shows.
+    expect(admissionStatus([...forged, ...all(['Warn', 'Audit'])]).state).toBe('warn');
   });
 });
 
@@ -118,4 +129,5 @@ describe('parseAdmissionParams', () => {
     expect(parseAdmissionParams(undefined)).toEqual({ allowedRegistries: [], requireDigest: false, approvedRoutes: [], approvedSCCs: [], approvedSCCBindings: [] });
     expect(parseAdmissionParams({ requireDigest: 'yes' }).requireDigest).toBe(false);
   });
+
 });

@@ -73,9 +73,10 @@ spec:
       digestPinned: true # the release bundle pins every image by digest
       signed: none
   # One row per OpenShift minor and release, newest first. render-module-bundle.sh
-  # prints the rows of a module-owned release; paste them unchanged. Both rows of a
+  # prints the rows of a module-owned release; paste them unchanged. The rows of a
   # release share deployURL, deploySHA256 and minStorefront. Image tags are
-  # <semver>-ocp<minor>, public, and the same build for both minors.
+  # <semver>-ocp<minor>, public, and the same build for both minors (a tool that
+  # supports only some minors sets minOpenShift/maxOpenShift and has rows for those).
   versions:
     - version: "0.1.0"
       channel: stable

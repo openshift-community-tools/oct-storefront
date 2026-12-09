@@ -246,6 +246,40 @@ ${min}${url}      deployYAML: |
     expect(r.out).toContain('? oct-np-test 1.0.0 (4.22): https://example.com/other.yaml');
     expect(r.code).toBe(1);
   });
+
+  it("is a hard failure when an admission object checks more than the bundle's own CRDs (the apply engine's rule)", () => {
+    const dir = repo();
+    const admissionTool = `
+---
+apiVersion: communitytools.io/v1alpha1
+kind: CommunityTool
+metadata:
+  name: oct-adm-test
+spec:
+  displayName: Adm
+  category: management
+  consolePlugin: oct-adm-test
+  versions:
+    - version: "1.0.0"
+      openshift: ["4.22"]
+      image: quay.io/example/oct-adm-test:1.0.0-ocp4.22
+      minStorefront: "1.9.0"
+      deployYAML: |
+        apiVersion: admissionregistration.k8s.io/v1
+        kind: ValidatingAdmissionPolicy
+        metadata: { name: pods-too }
+        spec:
+          matchConstraints:
+            resourceRules: [{ apiGroups: [""], apiVersions: [v1], operations: [CREATE], resources: [pods] }]
+          validations: [{ expression: "true" }]
+`;
+    writeFileSync(join(dir, 'catalog', 'community.yaml'), readFileSync(join(dir, 'catalog', 'community.yaml'), 'utf8') + admissionTool);
+    const r = check(dir, []);
+    expect(r.out).toMatch(
+      /x oct-adm-test inline [0-9a-f]{12}: ValidatingAdmissionPolicy\/pods-too: matchConstraints\.resourceRules\[0\]: API group "" \(the core group: pods, Secrets, ConfigMaps\.\.\.\) is not the group of a CustomResourceDefinition in this bundle/,
+    );
+    expect(r.code).toBe(1);
+  });
 });
 
 // ── Module-owned bundles ─────────────────────────────────────────────
@@ -425,6 +459,26 @@ describe('security-check.ts module-owned bundles', { timeout: 30_000 }, () => {
     expect(u.out).toContain(`? ${SB} 9.9.9 (4.21): can't resolve ${Q}/${SB}:${V}-ocp4.21 without credentials`);
     expect(u.out).not.toContain('HARD RULES FAILED');
     expect(u.code).toBe(1);
+  });
+
+  it("a packaged upstream project (spec.upstream): its rows name the upstream's plugin pinned; without spec.upstream they fail", () => {
+    const UP = 'docker.io/upstream-org/bench-plugin:v3.1.4';
+    const pinned = `${UP}@${digestOf(UP)}`;
+    const bundle = sbBundle().replace(new RegExp(`${Q}/${SB}:${V}-ocp4\\.22@sha256:[0-9a-f]{64}`), pinned);
+    const registry = { ...Object.fromEntries(published().map((r) => [r, manifestOf(r)])), [UP]: manifestOf(UP) };
+    const rowImages = (c: string) => c.replace(new RegExp(`image: ${Q}/${SB}:${V}-ocp4\\.2[12]\\n`, 'g'), `image: ${pinned}\n`);
+    const upstream = (c: string) =>
+      rowImages(c).replace(
+        new RegExp(`(name: ${SB}\\nspec:\\n)`),
+        '$1  upstream: { git: "https://github.com/upstream-org/bench", author: "Jane Doe", issues: "https://github.com/upstream-org/bench/issues" }\n',
+      );
+    // Hard rules only: the new image repository is declaration drift, which --strict also reports.
+    const ok = moduleCheck({ bundle, registry, edit: upstream, args: [] });
+    expect(ok.out).not.toContain('HARD RULES FAILED');
+    expect(ok.code).toBe(0);
+    const plain = moduleCheck({ bundle, registry, edit: rowImages, args: [] });
+    expect(plain.out).toContain(`the bundle's plugin image ${pinned} is not version ${V}`);
+    expect(plain.code).toBe(1);
   });
 
   it('is a hard failure when the rows of a release differ, or the tool has no spec.security', () => {
