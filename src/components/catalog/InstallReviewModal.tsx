@@ -135,6 +135,7 @@ export const UnlabelledExisting: FC<{ objects: PreparedInstall['unlabelledExisti
                 : o.updated
                   ? t('will be updated to match this bundle')
                   : t('used as it is, not changed')}
+              {o.note ? `: ${o.note}` : null}
             </span>
           </ListItem>
         ))}

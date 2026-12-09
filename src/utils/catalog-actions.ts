@@ -65,7 +65,8 @@ import {
   toCommunityYaml,
   toolFromPublic,
 } from './parse-tools';
-import { ADMISSION_KINDS, admissionProblems, admissionTargetCrds } from './admission';
+import { ADMISSION_KINDS, admissionProblems } from './admission';
+import { adoptedCrdNote, crdOwnershipProblems, CrdState, preLabelCrds } from './crd-rules';
 import {
   applyYaml,
   applyVersionImage,
@@ -973,6 +974,13 @@ export type PreparedInstall = {
   publicOnly: boolean;
   /** Existing objects without this tool's label that the install takes over (always reviewed). */
   unlabelledExisting: OwnershipReport['unlabelled'];
+  /**
+   * Existing CustomResourceDefinitions without the label that this install adopts: listed in
+   * PRE_LABEL_CRDS (what storefronts before 1.6.0 created) and part-of the tool on the cluster.
+   * They are in unlabelledExisting too; addExtension passes them to applyYaml, which adopts no
+   * others (and only those PRE_LABEL_CRDS lists for the tool).
+   */
+  adoptCrds: string[];
   /** Updates: objects labelled as this tool's that the new bundle no longer has. They stay. */
   leftInPlace: string[];
   /** Set when the objects left in place couldn't be listed. */
@@ -1039,8 +1047,11 @@ function objectText(o: K8sResourceCommon): string {
 export type OwnershipReport = {
   /** Objects labelled as another tool's: the install is refused. */
   conflicts: string[];
-  /** Existing objects without the label that the install takes over; `updated` when it changes them. */
-  unlabelled: { object: string; updated: boolean }[];
+  /**
+   * Existing objects without the label that the install takes over; `updated` when it
+   * changes them; `note` says why it may (a CRD that looks like one an older storefront left, prepareInstall).
+   */
+  unlabelled: { object: string; updated: boolean; note?: string }[];
   /** Namespaces the bundle has that already exist and aren't this tool's. */
   foreignNamespaces: string[];
 };
@@ -1055,6 +1066,9 @@ export type OwnershipReport = {
  *   review screen (the install takes them over);
  * - unlabelled in the tool's own namespace, or any unlabelled object of a tool that is
  *   already installed: adopted quietly, so installs from before the label keep updating.
+ * CustomResourceDefinitions aren't judged here: crdOwnershipProblems (crd-rules.ts) refuses
+ * every existing one that isn't labelled for the tool, installed or not, and prepareInstall
+ * lists the few it may adopt.
  * An existing Namespace is the tool's own when it has this tool's label, or no label and
  * the tool is installed; otherwise it is foreign.
  */
@@ -1071,6 +1085,7 @@ export function ownershipReport(objects: LiveObject[], toolId: string, installed
   });
   objects.forEach((o, i) => {
     const kind = o.doc.kind || '';
+    if (kind === 'CustomResourceDefinition') return;
     if (classes[i] === 'other-tool') {
       const owner = o.live?.metadata?.labels?.[EXTENSION_LABEL];
       report.conflicts.push(
@@ -1303,19 +1318,22 @@ export async function prepareInstall(
   for (const p of admissionProblems(docs)) {
     problems.push(`${p}. Admission objects may check only the tool's own CustomResourceDefinitions.`);
   }
-  // The CRDs those admission objects (or a conversion webhook) use must be the tool's on the
-  // cluster: not there yet, or labelled for it. applyYaml re-checks before the first write.
-  for (const name of admissionTargetCrds(docs)) {
-    const o = objects.find((x) => x.doc.kind === 'CustomResourceDefinition' && x.doc.metadata?.name === name);
-    if (o?.error) {
-      problems.push(`Couldn't read CustomResourceDefinition/${name}, which this tool's admission objects or conversion webhook use, to check it isn't another tool's: ${o.error}`);
-    } else if (o?.live && classifyOwnership(o.live, tool.metadata.name) === 'unlabelled') {
-      // One labelled for another tool is already a conflict (ownershipReport).
-      problems.push(
-        `CustomResourceDefinition/${name} already exists and isn't labelled as this tool's. This tool's admission objects or conversion webhook would check resources it doesn't own, so it can't be installed here.`,
-      );
-    }
-  }
+  // The bundle's CRDs: none in a reserved group, and every one that exists labelled for the
+  // tool, except those created for it before the label, which the review lists as adopted.
+  // applyYaml re-checks before the first write.
+  const crdStates = new Map<string, CrdState>(
+    objects.filter((o) => o.doc.kind === 'CustomResourceDefinition' && o.doc.metadata?.name).map((o) => [o.doc.metadata!.name!, { live: o.live, error: o.error }]),
+  );
+  const mine = extensionLabelValue(tool.metadata.name);
+  const crds = crdOwnershipProblems(docs, crdStates, {
+    mine,
+    adoptable: preLabelCrds(tool.metadata.name, { catalogTool: tool.spec.source !== 'external', installed }),
+  });
+  problems.push(...crds.problems);
+  const unlabelledExisting: PreparedInstall['unlabelledExisting'] = [
+    ...ownership.unlabelled,
+    ...crds.adopted.map((name) => ({ object: `CustomResourceDefinition/${name}`, updated: true, note: adoptedCrdNote(mine) })),
+  ];
   const missing = await missingNamespaces(docs);
   if (missing.length) {
     problems.push(
@@ -1337,7 +1355,7 @@ export async function prepareInstall(
     upstream: Boolean(tool.spec.upstream),
   });
   // Taking over objects that aren't this tool's is always shown, whatever the policy.
-  if (ownership.unlabelled.length && !decision.review) decision = { ...decision, review: true };
+  if (unlabelledExisting.length && !decision.review) decision = { ...decision, review: true };
   return {
     tool,
     version,
@@ -1356,7 +1374,8 @@ export async function prepareInstall(
     rbacCompareError,
     problems,
     publicOnly,
-    unlabelledExisting: ownership.unlabelled,
+    unlabelledExisting,
+    adoptCrds: crds.adopted,
     leftInPlace: leftInPlace(labelled.items, docs),
     leftInPlaceError: labelled.error,
   };
@@ -1377,6 +1396,8 @@ export type AddExtensionOpts = {
   enableWatchAllNamespaces?: boolean;
   /** Apply exactly this YAML (what the user reviewed) instead of resolving it again. */
   reviewedYaml?: string;
+  /** The unlabelled CRDs the review showed as adopted (PreparedInstall.adoptCrds); no others are. */
+  adoptCrds?: string[];
   /** add counts a download; update doesn't. Default add. */
   action?: 'add' | 'update';
   /** Cluster policy, for the telemetry setting. */
@@ -1420,7 +1441,7 @@ export async function addExtension(
     (version?.deploySHA256 && bundlePluginImage(yaml, tool.spec.consolePlugin)) || imageForRow(version, clusterMinor, tool.spec.image);
   const storageClassName =
     opts.storageClassName !== undefined ? opts.storageClassName : tool.spec.storageClassName;
-  const log = await applyYaml(yaml, { storageClassName, extensionId: tool.metadata.name });
+  const log = await applyYaml(yaml, { storageClassName, extensionId: tool.metadata.name, adoptCrds: opts.adoptCrds });
   // Every storefront write comes before enabling the plugin: enabling a new plugin rolls
   // the console within about a second, and console sessions are per pod, so later
   // requests from this page can fail (401). The bookkeeping writes never block the install.

@@ -7,7 +7,8 @@ import {
   K8sModel,
   K8sResourceCommon,
 } from '@openshift-console/dynamic-plugin-sdk';
-import { ADMISSION_KINDS, admissionProblems, admissionTargetCrds, INJECT_CABUNDLE_ANNOTATION, WEBHOOK_KINDS } from './admission';
+import { ADMISSION_KINDS, admissionProblems, INJECT_CABUNDLE_ANNOTATION, WEBHOOK_KINDS } from './admission';
+import { crdOwnershipProblems, CrdState, PART_OF_LABEL, preLabelCrdsOf, reservedCrdProblems } from './crd-rules';
 import { CustomResourceDefinitionModel, modelForKind, NamespaceModel } from './k8s-models';
 
 /** Optional PVC annotation: suggested StorageClass. Empty = cluster default. Add UI can override. Never a lab class name in YAML. */
@@ -24,6 +25,13 @@ export type ApplyYamlOpts = {
   storageClassName?: string;
   /** Catalog id stamped on created objects as `communitytools.io/extension`. */
   extensionId?: string;
+  /**
+   * Existing CustomResourceDefinitions without the ownership label this apply may adopt:
+   * those the review screen listed (PreparedInstall.adoptCrds). Only names PRE_LABEL_CRDS
+   * lists for `extensionId` count, whatever the caller passes. Every other existing CRD must
+   * be labelled for the tool.
+   */
+  adoptCrds?: string[];
 };
 
 /**
@@ -232,6 +240,11 @@ export async function applyYaml(raw: string, opts: ApplyYamlOpts = {}): Promise<
       `This bundle's admission objects may check only its own CustomResourceDefinitions: ${admission.join('; ')}. Nothing was applied.`,
     );
   }
+  // A CRD in a reserved group would redefine an API Kubernetes, OpenShift or an operator owns.
+  const reserved = reservedCrdProblems(docs);
+  if (reserved.length > 0) {
+    throw new Error(`${reserved.join('; ')}. Nothing was applied.`);
+  }
   const unnamed = unnamedDocs(docs);
   if (unnamed.length > 0) {
     throw new Error(
@@ -244,7 +257,10 @@ export async function applyYaml(raw: string, opts: ApplyYamlOpts = {}): Promise<
       `Namespace ${missing.join(', ')} does not exist on this cluster, and this bundle puts objects there (it may need an operator, such as ODF, installed first). Nothing was applied.`,
     );
   }
-  await refuseForeignAdmissionTargets(docs, opts.extensionId ? extensionLabelValue(opts.extensionId) : '');
+  const mine = opts.extensionId ? extensionLabelValue(opts.extensionId) : '';
+  // Structural: the exception covers only what PRE_LABEL_CRDS names for this tool id.
+  const allowed = preLabelCrdsOf(opts.extensionId || '');
+  const adopt = await refuseForeignCrds(docs, mine, (opts.adoptCrds || []).filter((n) => allowed.includes(n)));
   await refuseSelectorChanges(docs);
   const log: string[] = [];
   const created: { model: K8sModel; obj: K8sResourceCommon }[] = [];
@@ -261,7 +277,7 @@ export async function applyYaml(raw: string, opts: ApplyYamlOpts = {}): Promise<
       if (alreadyExists(e)) {
         let updated = false;
         try {
-          if (CONVERGE_KINDS.has(kind)) updated = await convergeExisting(model, doc, log);
+          if (CONVERGE_KINDS.has(kind)) updated = await convergeExisting(model, doc, log, adopt);
         } catch (e2) {
           throw await rolledBack(e2, `Updating the existing ${kind}/${name}`, created, converged);
         }
@@ -409,14 +425,31 @@ export function updatesExisting(kind: string): boolean {
 
 /**
  * Never change an existing object labelled for another tool, nor an existing admission
- * object that isn't this tool's (labelled or not): replacing a platform webhook
- * configuration or the admission pack's binding would switch its checks off.
- * prepareInstall's preflight already refuses such installs; this re-checks at apply time.
+ * object or CustomResourceDefinition that isn't this tool's (labelled or not): replacing a
+ * platform webhook configuration or the admission pack's binding would switch its checks
+ * off, and replacing a CRD would redefine an API for every client. The one exception is a
+ * CRD in `adopt` (refuseForeignCrds: listed on the review screen and in PRE_LABEL_CRDS), and
+ * only the very object the preflight read: same uid, same part-of label. prepareInstall's
+ * preflight and refuseForeignCrds already refuse such installs; this re-checks at write time
+ * (an object created, or replaced, in between).
  */
-function refuseOtherToolsObject(doc: K8sResourceCommon, live: K8sResourceCommon): void {
+function refuseOtherToolsObject(doc: K8sResourceCommon, live: K8sResourceCommon, adopt: ReadonlyMap<string, AdoptedCrd>): void {
   const mine = doc.metadata?.labels?.[EXTENSION_LABEL];
-  if (!mine) return;
   const owner = live?.metadata?.labels?.[EXTENSION_LABEL];
+  const crd = doc.kind === 'CustomResourceDefinition';
+  if (crd && !mine) {
+    throw new Error(`it already exists, and without a tool id it can't be shown to be this tool's; it was not changed.`);
+  }
+  if (crd && !owner) {
+    const seen = adopt.get(doc.metadata?.name || '');
+    if (!seen) {
+      throw new Error(`it already exists and isn't this tool's (no ${EXTENSION_LABEL} label), and a tool never redefines a CustomResourceDefinition it didn't install; it was not changed.`);
+    }
+    if (!seen.uid || live?.metadata?.uid !== seen.uid || live?.metadata?.labels?.[PART_OF_LABEL] !== seen.partOf) {
+      throw new Error('it changed since the review read it (another object of that name, or other labels), so it was not adopted or changed; run the update again to review it.');
+    }
+  }
+  if (!mine) return;
   if (owner && owner !== mine) {
     throw new Error(`it belongs to another tool (${EXTENSION_LABEL}: ${owner}) and was not changed.`);
   }
@@ -435,10 +468,10 @@ export const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(r
  * (it changed in between, for example a status write during a rollout) reads it
  * again and retries, with RETRY_BACKOFF_MS.
  */
-async function convergeExisting(model: K8sModel, doc: K8sResourceCommon, log: string[]): Promise<boolean> {
+async function convergeExisting(model: K8sModel, doc: K8sResourceCommon, log: string[], adopt: ReadonlyMap<string, AdoptedCrd>): Promise<boolean> {
   for (let attempt = 0; ; attempt += 1) {
     const live = (await k8sGet({ model, name: doc.metadata?.name, ns: doc.metadata?.namespace })) as Obj & K8sResourceCommon;
-    refuseOtherToolsObject(doc, live);
+    refuseOtherToolsObject(doc, live, adopt);
     try {
       return await convergeToBundle(model, doc, live, log);
     } catch (e) {
@@ -450,33 +483,39 @@ async function convergeExisting(model: K8sModel, doc: K8sResourceCommon, log: st
 }
 
 /**
- * Before the first write: every CRD the bundle's admission objects check or take parameters
- * from, and every CRD with a conversion webhook (admissionTargetCrds), must be this tool's
- * on the cluster: not there yet, or labelled for it. Otherwise a bundle could copy a CRD
- * another tool or operator installed, have it adopted, and check (or convert) its
- * resources. A CRD that can't be read is refused too: it can't be shown to be the tool's.
+ * Before the first write: every CRD of the bundle that already exists must be this tool's,
+ * labelled for it (crdOwnershipProblems in crd-rules.ts, the rule prepareInstall shows on the
+ * review screen). Otherwise a bundle could copy a CRD another tool or an operator installed
+ * and replace its schema, or check (or convert) its resources. A CRD that can't be read is
+ * refused too: it can't be shown to be the tool's. `adoptCrds` are the unlabelled CRDs the
+ * review showed as adopted (already limited to PRE_LABEL_CRDS); returns those the cluster's
+ * copies still allow, with the uid and part-of label read here, for the write-time check
+ * (refuseOtherToolsObject).
  */
-async function refuseForeignAdmissionTargets(docs: K8sResourceCommon[], mine: string): Promise<void> {
-  for (const name of admissionTargetCrds(docs as Obj[])) {
-    let live: K8sResourceCommon | undefined;
+async function refuseForeignCrds(docs: K8sResourceCommon[], mine: string, adoptCrds: string[]): Promise<ReadonlyMap<string, AdoptedCrd>> {
+  const states = new Map<string, CrdState>();
+  for (const doc of docs) {
+    const name = doc.kind === 'CustomResourceDefinition' ? doc.metadata?.name : undefined;
+    if (!name || states.has(name)) continue;
     try {
-      live = (await k8sGet({ model: CustomResourceDefinitionModel, name })) as K8sResourceCommon;
+      states.set(name, { live: (await k8sGet({ model: CustomResourceDefinitionModel, name })) as Obj });
     } catch (e) {
       const err = e as { json?: { code?: number }; code?: number };
-      if (err?.json?.code === 404 || err?.code === 404) continue;
-      throw new Error(
-        `Couldn't check that CustomResourceDefinition/${name}, which this bundle's admission objects or conversion webhook use, isn't another tool's: ${e instanceof Error ? e.message : String(e)}. Nothing was applied.`,
-      );
-    }
-    if (!live) continue;
-    const owner = live.metadata?.labels?.[EXTENSION_LABEL];
-    if (!mine || owner !== mine) {
-      throw new Error(
-        `CustomResourceDefinition/${name} already exists and isn't this tool's (${owner ? `${EXTENSION_LABEL}: ${owner}` : `no ${EXTENSION_LABEL} label`}). This bundle's admission objects or conversion webhook would check resources the tool doesn't own. Nothing was applied.`,
-      );
+      states.set(name, err?.json?.code === 404 || err?.code === 404 ? {} : { error: e instanceof Error ? e.message : String(e) });
     }
   }
+  const { problems, adopted } = crdOwnershipProblems(docs as Obj[], states, { mine, adoptable: adoptCrds });
+  if (problems.length > 0) throw new Error(`${problems.join(' ')} Nothing was applied.`);
+  return new Map(
+    adopted.map((name) => {
+      const meta = (states.get(name)?.live?.metadata || {}) as { uid?: string; labels?: Record<string, string> };
+      return [name, { uid: meta.uid || '', partOf: meta.labels?.[PART_OF_LABEL] || '' }];
+    }),
+  );
 }
+
+/** An unlabelled CRD the preflight let this apply adopt, as it read it. */
+type AdoptedCrd = { uid: string; partOf: string };
 
 /** Why a Deployment can't be updated to `doc` (its immutable selector changed), or ''. */
 function selectorChange(doc: K8sResourceCommon, live: Obj & K8sResourceCommon): string {

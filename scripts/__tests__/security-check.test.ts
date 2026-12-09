@@ -280,6 +280,36 @@ spec:
     );
     expect(r.code).toBe(1);
   });
+
+  it('is a hard failure when a bundle defines a CRD in a reserved API group (the apply engine refuses it)', () => {
+    const dir = repo();
+    const crdTool = `
+---
+apiVersion: communitytools.io/v1alpha1
+kind: CommunityTool
+metadata:
+  name: oct-crd-test
+spec:
+  displayName: Crd
+  category: management
+  consolePlugin: oct-crd-test
+  versions:
+    - version: "1.0.0"
+      openshift: ["4.22"]
+      image: quay.io/example/oct-crd-test:1.0.0-ocp4.22
+      deployYAML: |
+        apiVersion: apiextensions.k8s.io/v1
+        kind: CustomResourceDefinition
+        metadata: { name: routes.route.openshift.io }
+        spec: { group: route.openshift.io, names: { kind: Route, plural: routes }, scope: Namespaced, versions: [{ name: v1, served: true, storage: true }] }
+`;
+    writeFileSync(join(dir, 'catalog', 'community.yaml'), readFileSync(join(dir, 'catalog', 'community.yaml'), 'utf8') + crdTool);
+    const r = check(dir, []);
+    expect(r.out).toMatch(
+      /x oct-crd-test inline [0-9a-f]{12}: CustomResourceDefinition\/routes\.route\.openshift\.io: API group "route\.openshift\.io" is reserved for Kubernetes, OpenShift, a platform operator or the storefront/,
+    );
+    expect(r.code).toBe(1);
+  });
 });
 
 // ── Module-owned bundles ─────────────────────────────────────────────

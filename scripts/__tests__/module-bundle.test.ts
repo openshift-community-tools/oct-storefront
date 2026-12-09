@@ -252,6 +252,21 @@ webhooks:
       "ValidatingWebhookConfiguration/oct-x: webhook v.example.io rules[0]: API group \"apps\" is not the group of a CustomResourceDefinition in this bundle; an admission object may check only the bundle's own resources",
     ]);
   });
+
+  // CRDs: none in a reserved group, whether or not anything checks it (src/utils/crd-rules.ts).
+  const crd = (name: string, group: string) =>
+    `---\napiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata: { name: ${name} }\nspec: { group: ${group}, names: { kind: Thing, plural: ${name.split('.')[0]} }, scope: Namespaced, versions: [{ name: v1, served: true, storage: true }] }\n`;
+
+  it('refuses a CRD in a reserved API group, as the apply engine does; accepts a group of its own', () => {
+    expect(checkModuleBundle(bundle({ extra: crd('widgets.example.io', 'example.io') }), '1.7.0')).toEqual([]);
+    expect(checkModuleBundle(bundle({ extra: crd('routes.route.openshift.io', 'route.openshift.io') }), '1.7.0')).toEqual([
+      'CustomResourceDefinition/routes.route.openshift.io: API group "route.openshift.io" is reserved for Kubernetes, OpenShift, a platform operator or the storefront, and a tool never ships a CustomResourceDefinition in it: that would redefine an API someone else owns (give your CRDs a group of your own, such as <tool>.<your domain>)',
+    ]);
+    // In sources mode (module CI on pull requests) too.
+    expect(checkModuleBundle(bundle({ extra: crd('gateways.gateway.networking.k8s.io', 'gateway.networking.k8s.io') }), '1.7.0', { sources: true })).toContainEqual(
+      expect.stringMatching(/^CustomResourceDefinition\/gateways\.gateway\.networking\.k8s\.io: API group "gateway\.networking\.k8s\.io" is reserved/),
+    );
+  });
 });
 
 describe('checkModuleImages', () => {

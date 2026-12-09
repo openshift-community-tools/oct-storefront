@@ -204,3 +204,51 @@ describe('every storefront write happens before the plugin is enabled (E2E B1)',
   });
 });
 
+
+describe('the CRDs the review showed as adopted are the only unlabelled ones applied (from 1.9.1)', () => {
+  const SOS_TOOL = { ...TOOL, metadata: { name: 'oct-shift-on-shift-virt' }, spec: { ...TOOL.spec, consolePlugin: 'oct-shift-on-shift-virt' } } as CommunityTool;
+  const CRD_YAML = `
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata: { name: nestedclusters.octools.io, labels: { app.kubernetes.io/part-of: oct-shift-on-shift-virt } }
+spec: { group: octools.io, names: { kind: NestedCluster, plural: nestedclusters }, scope: Namespaced, versions: [{ name: v1, served: true, storage: true }] }
+`;
+  beforeEach(() => {
+    vi.mocked(k8sCreate).mockReset();
+    vi.mocked(k8sGet).mockReset();
+    vi.mocked(k8sPatch).mockReset();
+    vi.mocked(k8sUpdate).mockReset();
+    vi.mocked(k8sCreate).mockImplementation((async ({ data }: { data: { kind: string; metadata: { name: string } } }) => {
+      if (data.kind === 'CustomResourceDefinition') throw exists('customresourcedefinitions/nestedclusters.octools.io');
+      return data;
+    }) as never);
+    vi.mocked(k8sGet).mockImplementation((async ({ model, name }: { model: { kind: string }; name: string }) => {
+      if (model.kind === 'CustomResourceDefinition') {
+        return { kind: 'CustomResourceDefinition', metadata: { name, uid: 'uid-1', resourceVersion: '2', labels: { 'app.kubernetes.io/part-of': 'oct-shift-on-shift-virt' } }, spec: { group: 'octools.io' } };
+      }
+      if (model.kind === 'Console') return { metadata: { name, resourceVersion: '1' }, spec: { plugins: [] } };
+      throw Object.assign(new Error('not found'), { json: { code: 404 } });
+    }) as never);
+    vi.mocked(k8sUpdate).mockImplementation((async ({ data }: { data: unknown }) => data) as never);
+    vi.mocked(k8sPatch).mockImplementation((async () => ({})) as never);
+  });
+
+  it('refuses an unlabelled CRD the review did not list, and adopts one it did', async () => {
+    await expect(addExtension(SOS_TOOL, undefined, '4.22', { reviewedYaml: CRD_YAML, action: 'update' })).rejects.toThrow(
+      /^CustomResourceDefinition\/nestedclusters\.octools\.io already exists and isn't labelled as this tool's\..* Nothing was applied\.$/,
+    );
+    expect(vi.mocked(k8sUpdate)).not.toHaveBeenCalled();
+    expect(enableOrRecordCalls()).toEqual([]);
+
+    await addExtension(SOS_TOOL, undefined, '4.22', { reviewedYaml: CRD_YAML, action: 'update', adoptCrds: ['nestedclusters.octools.io'] });
+    const written = vi.mocked(k8sUpdate).mock.calls.map(([o]) => (o as { data: { kind: string; metadata: { labels: Record<string, string> } } }).data);
+    expect(written.find((d) => d.kind === 'CustomResourceDefinition')?.metadata.labels['communitytools.io/extension']).toBe('oct-shift-on-shift-virt');
+  });
+
+  it('adopts nothing for another tool id, whatever adoptCrds says', async () => {
+    await expect(
+      addExtension(TOOL, undefined, '4.22', { reviewedYaml: CRD_YAML.replace(/part-of: oct-shift-on-shift-virt/, 'part-of: oct-x'), action: 'update', adoptCrds: ['nestedclusters.octools.io'] }),
+    ).rejects.toThrow(/isn't labelled as this tool's/);
+    expect(vi.mocked(k8sUpdate)).not.toHaveBeenCalled();
+  });
+});

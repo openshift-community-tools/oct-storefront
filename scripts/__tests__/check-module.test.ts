@@ -587,6 +587,17 @@ webhooks:
     expect(r.rows).toContain('minStorefront: "1.9.0"');
   });
 
+  it('fails a CRD in a reserved API group, even one nothing checks', () => {
+    const { check, write, git } = setup({ tool: PRIVILEGED_TOOL });
+    write('deploy/crd.yaml', ADMISSION.split('---')[0].replace(/widgets\.example\.io/g, 'routes.route.openshift.io').replace('group: example.io', 'group: route.openshift.io').replace('plural: widgets', 'plural: routes'));
+    git('add', '.');
+    git('commit', '-q', '-m', 'crd');
+    const r = check();
+    expect(r.failures.find((x) => x.title === 'Module rules')!.items).toContain(
+      'CustomResourceDefinition/routes.route.openshift.io: API group "route.openshift.io" is reserved for Kubernetes, OpenShift, a platform operator or the storefront, and a tool never ships a CustomResourceDefinition in it: that would redefine an API someone else owns (give your CRDs a group of your own, such as <tool>.<your domain>)',
+    );
+  });
+
   it('fails one that checks pods, saying what to change', () => {
     const { check, write, git } = setup({ tool: PRIVILEGED_TOOL });
     write('deploy/admission.yaml', ADMISSION.replace('GROUP', '""').replace('resources: [widgets]', 'resources: [pods]'));
