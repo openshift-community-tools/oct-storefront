@@ -377,6 +377,29 @@ describe('generatePluginManifests hardening', () => {
     const np = docs[3] as unknown as { spec: { ingress: { ports: { port: number }[] }[] } };
     expect(np.spec.ingress[0].ports[0].port).toBe(9443);
   });
+
+  it('is Ready only once the plugin serves the file the console loads (readiness probe, no liveness probe)', () => {
+    type Probe = { httpGet: { path: string; port: number; scheme: string }; initialDelaySeconds?: number; periodSeconds?: number };
+    const docs = splitYamlDocs(generatePluginManifests({ consolePlugin: 'oct-x', image: 'quay.io/org/oct-x:1.0.0-ocp4.22', displayName: 'X' }));
+    const dep = docs.find((d) => d.kind === 'Deployment') as unknown as {
+      spec: { template: { spec: { containers: { name: string; ports: { containerPort: number }[]; readinessProbe?: Probe; livenessProbe?: Probe }[] } } };
+    };
+    const [plugin] = dep.spec.template.spec.containers;
+    expect(plugin.name).toBe('plugin');
+    expect(plugin.readinessProbe).toEqual({
+      httpGet: { path: '/plugin-manifest.json', port: 9443, scheme: 'HTTPS' },
+      initialDelaySeconds: 3,
+      periodSeconds: 10,
+      timeoutSeconds: 3,
+    });
+    expect(plugin.livenessProbe).toBeUndefined();
+    // The probe asks for exactly what the console loads: <basePath>plugin-manifest.json from the
+    // ConsolePlugin's Service port, which is the container's port.
+    const cp = docs.find((d) => d.kind === 'ConsolePlugin') as unknown as { spec: { backend: { service: { port: number; basePath: string } } } };
+    expect(`${cp.spec.backend.service.basePath}plugin-manifest.json`).toBe(plugin.readinessProbe?.httpGet.path);
+    expect(cp.spec.backend.service.port).toBe(plugin.readinessProbe?.httpGet.port);
+    expect(plugin.ports[0].containerPort).toBe(plugin.readinessProbe?.httpGet.port);
+  });
 });
 
 describe('extensionLabelValue', () => {

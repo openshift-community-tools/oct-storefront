@@ -17,7 +17,7 @@ import {
   Title,
 } from '@patternfly/react-core';
 import { PreparedInstall } from '../../utils/catalog-actions';
-import { UpstreamProject } from '../../utils/catalog-types';
+import { UpstreamProject, upstreamRole } from '../../utils/catalog-types';
 import { isHttpsUrl } from '../../utils/parse-tools';
 import { buildReview, ReviewRule } from '../../utils/review-model';
 import { SecurityLevel } from '../../utils/security-profile';
@@ -84,16 +84,24 @@ export const AdmissionChecks: FC<{ lines: string[]; toolId: string }> = ({ lines
 };
 
 /**
- * A packaged upstream project: where the code comes from and who wrote it (links only to
- * https URLs). For an external tool it is only what the pasted YAML says (`unverified`).
+ * spec.upstream: where the code comes from and who wrote it (links only to https URLs).
+ * `packaged` for a row that brings its own manifest (a packaged upstream project's
+ * release); otherwise a plugin-only row, where it only credits the author (upstreamRole).
+ * For an external tool it is only what the pasted YAML says (`unverified`).
  */
-export const UpstreamSource: FC<{ upstream: UpstreamProject; unverified?: boolean }> = ({ upstream, unverified }) => {
+export const UpstreamSource: FC<{ upstream: UpstreamProject; packaged: boolean; unverified?: boolean }> = ({ upstream, packaged, unverified }) => {
   const { t } = useTranslation(I18N);
+  const author = { author: upstream.author };
+  const text = packaged
+    ? unverified
+      ? t('The pasted YAML says this is packaged from an upstream project by {{author}} (not verified):', author)
+      : t('Packaged from an upstream project by {{author}}:', author)
+    : unverified
+      ? t('The pasted YAML says this is by {{author}} (not verified):', author)
+      : t('By {{author}}:', author);
   return (
     <p className="ct-review-muted">
-      {unverified
-        ? t('The pasted YAML says this is packaged from an upstream project by {{author}} (not verified):', { author: upstream.author })
-        : t('Packaged from an upstream project by {{author}}:', { author: upstream.author })}{' '}
+      {text}{' '}
       {isHttpsUrl(upstream.git) ? (
         <a href={upstream.git} target="_blank" rel="noopener noreferrer">
           {upstream.git}
@@ -249,7 +257,9 @@ export const InstallReviewModal: FC<{
             </LabelGroup>
             <p className="ct-review-muted">{m.levelText}</p>
             {m.summary ? <p>{m.summary}</p> : null}
-            {tool.spec.upstream ? <UpstreamSource upstream={tool.spec.upstream} unverified={tool.spec.source !== 'community'} /> : null}
+            {tool.spec.upstream ? (
+              <UpstreamSource upstream={tool.spec.upstream} packaged={upstreamRole(tool, version) === 'packaged'} unverified={tool.spec.source !== 'community'} />
+            ) : null}
             {m.manifest ? (
               <p className="ct-review-muted">
                 {t('Manifest:')} <code>{m.manifest.url}</code>,{' '}

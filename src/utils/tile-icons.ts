@@ -23,6 +23,7 @@ import octNetworkVlan from '../assets/tiles/oct-network-vlan.svg';
 import octWindowsBuilder from '../assets/tiles/oct-windows-builder.svg';
 import octShiftOnShiftVirt from '../assets/tiles/oct-shift-on-shift-virt.svg';
 import octMustGather from '../assets/tiles/oct-must-gather.svg';
+import octResourceRelationships from '../assets/tiles/oct-resource-relationships.svg';
 
 const BUNDLED: Record<string, string> = {};
 
@@ -48,6 +49,8 @@ register('oct-windows-builder', octWindowsBuilder);
 register('oct-shift-on-shift-virt', octShiftOnShiftVirt);
 /** Original archive box with data sheets and a download arrow. */
 register('oct-must-gather', octMustGather);
+/** Original red-and-white badge with a relationship tree whose two side edges curl. */
+register('oct-resource-relationships', octResourceRelationships);
 
 function normalizeIconKey(raw: string): string {
   const s = raw.trim();

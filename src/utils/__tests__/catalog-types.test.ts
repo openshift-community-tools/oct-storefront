@@ -1,5 +1,29 @@
 import { describe, expect, it } from 'vitest';
-import { CommunityToolSpec, compareSemver, compatibleSemvers, pickAvailableUpdate, pickToolVersion } from '../catalog-types';
+import { CommunityTool, CommunityToolSpec, compareSemver, compatibleSemvers, pickAvailableUpdate, pickToolVersion, ToolVersion, upstreamRole } from '../catalog-types';
+
+describe('upstreamRole: what spec.upstream means for one row', () => {
+  const upstream = { git: 'https://github.com/jane/project', author: 'Jane Doe', issues: 'https://github.com/jane/project/issues' };
+  const tool = (spec: Partial<CommunityToolSpec> = {}): CommunityTool => ({
+    apiVersion: 'communitytools.io/v1alpha1',
+    kind: 'CommunityTool',
+    metadata: { name: 'oct-x' },
+    spec: { displayName: 'X', description: '', category: 'management', source: 'community', consolePlugin: 'oct-x', validatedOn: [], versions: [], upstream, ...spec },
+  });
+  const row = (extra: Partial<ToolVersion> = {}): ToolVersion => ({ version: '1.0.0', openshift: '4.22', image: 'quay.io/jane/oct-x:1.0.0-ocp4.22', ...extra });
+
+  it('a row that brings its own manifest is a packaged upstream project; a plugin-only row only credits the author', () => {
+    expect(upstreamRole(tool(), row({ deployURL: 'https://raw.githubusercontent.com/o/r/c/deploy/bundle.yaml', deploySHA256: 'a'.repeat(64) }))).toBe('packaged');
+    expect(upstreamRole(tool(), row({ deployYAML: 'apiVersion: v1' }))).toBe('packaged');
+    expect(upstreamRole(tool({ deployURL: 'https://raw.githubusercontent.com/o/r/c/deploy/bundle.yaml' }), row())).toBe('packaged');
+    expect(upstreamRole(tool(), row())).toBe('credit');
+    expect(upstreamRole(tool(), row({ deployYAML: '  ' }))).toBe('credit');
+    expect(upstreamRole(tool(), undefined)).toBe('credit');
+  });
+
+  it('is nothing without spec.upstream', () => {
+    expect(upstreamRole(tool({ upstream: undefined }), row({ deployYAML: 'apiVersion: v1' }))).toBeUndefined();
+  });
+});
 
 describe('compareSemver (finding F-17)', () => {
   it('orders releases by major, minor and patch', () => {

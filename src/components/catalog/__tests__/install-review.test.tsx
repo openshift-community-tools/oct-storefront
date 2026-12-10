@@ -59,12 +59,28 @@ describe('admission objects and packaged upstream projects on the review screen'
     expect(html).toContain('Remove leaves them');
   });
 
+  const up = { git: 'https://github.com/upstream-org/project', author: 'Jane Doe', issues: 'https://github.com/upstream-org/project/issues' };
+
   it('names the upstream repository, linked only when it is https', () => {
-    const up = { git: 'https://github.com/upstream-org/project', author: 'Jane Doe', issues: 'https://github.com/upstream-org/project/issues' };
-    expect(renderToStaticMarkup(<UpstreamSource upstream={up} />)).toContain(`<a href="${up.git}" target="_blank" rel="noopener noreferrer">${up.git}</a>`);
-    expect(renderToStaticMarkup(<UpstreamSource upstream={{ ...up, git: 'javascript:x' }} />)).not.toContain('<a');
+    for (const packaged of [true, false]) {
+      expect(renderToStaticMarkup(<UpstreamSource upstream={up} packaged={packaged} />)).toContain(`<a href="${up.git}" target="_blank" rel="noopener noreferrer">${up.git}</a>`);
+      expect(renderToStaticMarkup(<UpstreamSource upstream={{ ...up, git: 'javascript:x' }} packaged={packaged} />)).not.toContain('<a');
+    }
+  });
+
+  it('says "packaged" only for a row with its own manifest; a plugin-only row only credits the author; external claims stay unverified', () => {
+    // (The mocked t() returns the key, so the text shows with its {{author}} placeholder.)
+    expect(renderToStaticMarkup(<UpstreamSource upstream={up} packaged />)).toContain('Packaged from an upstream project by {{author}}:');
+    const credit = renderToStaticMarkup(<UpstreamSource upstream={up} packaged={false} />);
+    expect(credit).toContain('By {{author}}:');
+    expect(credit).not.toMatch(/packaged/i);
     // An external tool's claim is only what its pasted YAML says.
-    expect(renderToStaticMarkup(<UpstreamSource upstream={up} unverified />)).toContain('(not verified)');
-    expect(renderToStaticMarkup(<UpstreamSource upstream={up} />)).not.toContain('not verified');
+    expect(renderToStaticMarkup(<UpstreamSource upstream={up} packaged unverified />)).toContain(
+      'The pasted YAML says this is packaged from an upstream project by {{author}} (not verified):',
+    );
+    const externalCredit = renderToStaticMarkup(<UpstreamSource upstream={up} packaged={false} unverified />);
+    expect(externalCredit).toContain('The pasted YAML says this is by {{author}} (not verified):');
+    expect(externalCredit).not.toMatch(/packaged/i);
+    expect(renderToStaticMarkup(<UpstreamSource upstream={up} packaged />)).not.toContain('not verified');
   });
 });

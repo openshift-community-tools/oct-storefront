@@ -44,6 +44,7 @@ vi.mock('../../../catalog/deploy/oct-shift-on-shift-virt.yaml', () => ({ default
 vi.mock('../../../catalog/deploy/oct-must-gather.yaml', () => ({ default: '' }));
 
 import { k8sCreate, k8sGet, k8sListItems, k8sPatch } from '@openshift-console/dynamic-plugin-sdk';
+import { splitYamlDocs } from '../apply-yaml';
 import { bundlePluginImage } from '../bundle-check';
 import {
   addExtension,
@@ -219,6 +220,27 @@ describe('prepareInstall: the review of a fetched manifest', () => {
     });
   });
 
+  it("the registry reason says a packaged upstream project runs the upstream's images only for a row with its own manifest", async () => {
+    const upstream = { git: 'https://github.com/jane/project', author: 'Jane Doe', issues: 'https://github.com/jane/project/issues' };
+    const PACKAGED = "This tool is packaged from an upstream project and runs the upstream's own images.";
+    policyYaml = 'mode: enforce\nallowedRegistries: [registry.example.com]\n';
+    const registryReason = (prep: Awaited<ReturnType<typeof prepareInstall>>) => prep.decision.reasons.find((r) => r.id === 'registry')?.message || '';
+    // A module-owned row (the bundle pinned by its sha).
+    const packaged = await prepareInstall({ ...SB, spec: { ...SB.spec, upstream } }, ROW, '4.21', 'add');
+    expect(registryReason(packaged)).toContain(PACKAGED);
+    // A plugin-only row (generated manifests running the row's image): spec.upstream is only credit.
+    const row: ToolVersion = { version: '1.0.0', openshift: '4.22', image: 'quay.io/jane/oct-credit:1.0.0-ocp4.22' };
+    const credit: CommunityTool = {
+      apiVersion: 'communitytools.io/v1alpha1',
+      kind: 'CommunityTool',
+      metadata: { name: 'oct-credit' },
+      spec: { displayName: 'Credit', description: '', category: 'management', source: 'community', consolePlugin: 'oct-credit', validatedOn: [], versions: [row], upstream },
+    };
+    const reason = registryReason(await prepareInstall(credit, row, '4.22', 'add'));
+    expect(reason).toContain('Images from registries not on the allowed list: quay.io/jane/oct-credit:1.0.0-ocp4.22.');
+    expect(reason).not.toContain('packaged');
+  });
+
   it("the storefront's own rows (upgrade.yaml at its release tag) aren't flagged", async () => {
     const sf = bundledCommunityTools().find((t) => t.metadata.name === 'oct-storefront')!;
     const row = findVersionForSemver(sf.spec, '1.7.0', '4.22')!;
@@ -300,6 +322,22 @@ describe('installBlocker: a row without a manifest of its own (P1-E guard)', () 
     expect(installBlocker(sf, { version: '9.9.9', openshift: '4.22', image: 'quay.io/openshift-community-tools/oct-storefront:9.9.9-ocp4.22' })).toBe('');
     // Storage Bench has a bundled (frozen 0.2.0) file: its rows without a manifest install from it.
     expect(installBlocker(SB, findVersionForSemver(SB.spec, '0.2.0', '4.22'))).toBe('');
+  });
+
+  it("resolveDeployYaml generates a plain plugin tool's manifests, with the readiness probe and the row's image, for each of its rows", async () => {
+    const plain = mod([{ ...older, version: '1.1.0', image: 'quay.io/org/oct-mod:1.1.0-ocp4.22' }, older]);
+    for (const row of plain.spec.versions!) {
+      const { yaml, url } = await resolveDeployYaml(plain, row, '4.22');
+      expect(url).toBeUndefined();
+      expect(bundlePluginImage(yaml, 'oct-mod')).toBe(row.image);
+      const dep = splitYamlDocs(yaml).find((d) => d.kind === 'Deployment') as unknown as { spec: { template: { spec: { containers: { readinessProbe?: unknown }[] } } } };
+      expect(dep.spec.template.spec.containers[0].readinessProbe).toEqual({
+        httpGet: { path: '/plugin-manifest.json', port: 9443, scheme: 'HTTPS' },
+        initialDelaySeconds: 3,
+        periodSeconds: 10,
+        timeoutSeconds: 3,
+      });
+    }
   });
 });
 

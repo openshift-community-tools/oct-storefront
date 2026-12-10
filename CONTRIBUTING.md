@@ -60,6 +60,8 @@ The guide is [docs/extension-standard.md](docs/extension-standard.md); its
 - A project whose code stays in its author's repository can be offered as a
   **packaged upstream project**: a packaging repository in the organization releases it,
   and its catalog entry names the upstream with `spec.upstream` (the guide's section 2).
+  A plugin-only tool may set `spec.upstream` too, as credit only (the tile's author and
+  "Report an issue" link): its rows stay plain plugin-only rows.
 - The catalog pull request changes your tool's file, `catalog/tools/oct-<name>.yaml`
   (rows printed by `scripts/render-module-bundle.sh` for a tool with a bundle), and
   the regenerated `catalog/community.yaml` (`python3 scripts/gen-catalog.py`; never

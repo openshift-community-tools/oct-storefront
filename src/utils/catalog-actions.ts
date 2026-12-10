@@ -58,6 +58,7 @@ import {
   imageForRow,
   openshiftList,
   pickToolVersion,
+  upstreamRole,
 } from './catalog-types';
 import {
   mergePublicIntoTool,
@@ -1352,7 +1353,7 @@ export async function prepareInstall(
     unverifiedRow,
     rbacAdded: rbacChanges.map((r) => ({ role: r.role, added: r.added })),
     rbacCompareError,
-    upstream: Boolean(tool.spec.upstream),
+    upstream: upstreamRole(tool, version) === 'packaged',
   });
   // Taking over objects that aren't this tool's is always shown, whatever the policy.
   if (unlabelledExisting.length && !decision.review) decision = { ...decision, review: true };
