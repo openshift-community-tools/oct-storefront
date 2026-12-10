@@ -202,6 +202,33 @@ describe('security-check.ts deployURLs into this repository', { timeout: 30_000 
     expect(r.code).toBe(0);
     expect(s.calls()).not.toMatch(/^(curl|skopeo|git ls-remote)/m);
   });
+
+  it('treats spec.upstream on plugin-only rows as credit only: no module checks, no spec.security required', () => {
+    const dir = repo();
+    const s = stubs(dir);
+    const credit = `
+---
+apiVersion: communitytools.io/v1alpha1
+kind: CommunityTool
+metadata:
+  name: oct-credit-test
+spec:
+  displayName: Credit
+  category: management
+  source: community
+  git: https://github.com/jane/oct-credit-test
+  consolePlugin: oct-credit-test
+  upstream: { git: "https://github.com/jane/oct-credit-test", author: "Jane Doe", issues: "https://github.com/jane/oct-credit-test/issues" }
+  versions:
+${['4.21', '4.22'].map((m) => `    - version: "1.0.0"\n      openshift: ["${m}"]\n      image: quay.io/jane/oct-credit-test:1.0.0-ocp${m}\n      gitRef: v1.0.0\n`).join('')}`;
+    writeFileSync(join(dir, 'catalog', 'community.yaml'), readFileSync(join(dir, 'catalog', 'community.yaml'), 'utf8') + credit);
+    const r = check(dir, ['--strict'], s.env);
+    expect(r.out).not.toContain('oct-credit-test:');
+    expect(r.out).not.toContain('module-owned rows need spec.security');
+    expect(r.code).toBe(0);
+    // Plugin-only rows have no bundle to fetch and no plugin image to look up.
+    expect(s.calls()).not.toMatch(/^(curl|skopeo|git ls-remote)/m);
+  });
 });
 
 describe('security-check.ts inline deployYAML', { timeout: 30_000 }, () => {

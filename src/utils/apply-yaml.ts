@@ -826,6 +826,14 @@ function keepServiceState(spec: ServiceSpec | undefined, live: ServiceSpec | und
   }
 }
 
+/**
+ * The manifests Add applies for a plugin-only tool with no manifest of its own and no
+ * bundled file, catalog or external (resolveDeployYaml): the plugin's Namespace,
+ * Deployment (container `plugin` running the row's image), Service, NetworkPolicy and
+ * ConsolePlugin. Installed tools get a change here on their next Update or Change version,
+ * which generates them again and converges the objects (convergeToBundle: the Deployment's
+ * spec is these manifests', minus the preserve list).
+ */
 export function generatePluginManifests(opts: {
   consolePlugin: string;
   image: string;
@@ -874,6 +882,20 @@ spec:
           ports:
             - containerPort: 9443
               protocol: TCP
+          # Ready only once it serves what the console loads: <basePath>plugin-manifest.json
+          # over HTTPS on 9443 (the ConsolePlugin below, basePath /), so every working plugin
+          # passes. An image that doesn't serve it shows not Ready instead of Running/Ready,
+          # and an update keeps the old pod until the new one serves. No liveness probe: the
+          # image is unknown here, and restarting it can't fix one that doesn't serve, while
+          # a slow response (the CPU limit is small) would turn into restarts.
+          readinessProbe:
+            httpGet:
+              path: /plugin-manifest.json
+              port: 9443
+              scheme: HTTPS
+            initialDelaySeconds: 3
+            periodSeconds: 10
+            timeoutSeconds: 3
           volumeMounts:
             - name: plugin-serving-cert
               readOnly: true

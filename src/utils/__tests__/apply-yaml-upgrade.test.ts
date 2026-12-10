@@ -1,9 +1,10 @@
 /**
  * Update compatibility: every bundle the storefront ships (and its own
- * upgrade.yaml) is applied over a simulated cluster that already runs it, after
- * the API server's defaulting and an admin's tuning (replicas, resources, env).
- * The update must succeed, keep the preserve list, take everything else from
- * the bundle, and a second update must change nothing.
+ * upgrade.yaml, and the manifests it generates for a plugin-only tool) is applied
+ * over a simulated cluster that already runs it, after the API server's
+ * defaulting and an admin's tuning (replicas, resources, env). The update must
+ * succeed, keep the preserve list, take everything else from the bundle, and a
+ * second update must change nothing.
  */
 import { readdirSync, readFileSync } from 'fs';
 import { join } from 'path';
@@ -46,6 +47,13 @@ function defaulted(o: Obj, old?: Obj): Obj {
       c.terminationMessagePath ??= '/dev/termination-log';
       c.terminationMessagePolicy ??= 'File';
       c.resources ??= {};
+      for (const probe of [c.readinessProbe, c.livenessProbe, c.startupProbe].filter(Boolean)) {
+        probe.timeoutSeconds ??= 1;
+        probe.periodSeconds ??= 10;
+        probe.successThreshold ??= 1;
+        probe.failureThreshold ??= 3;
+        if (probe.httpGet) probe.httpGet.scheme ??= 'HTTP';
+      }
     }
   }
   if (d.kind === 'Service') {
@@ -129,7 +137,7 @@ vi.mock('@openshift-console/dynamic-plugin-sdk', () => ({
   }),
 }));
 
-import { applyYaml, PRESERVE_ENV_ANNOTATION, splitYamlDocs } from '../apply-yaml';
+import { applyYaml, generatePluginManifests, PRESERVE_ENV_ANNOTATION, splitYamlDocs } from '../apply-yaml';
 
 const ROOT = fileURLToPath(new URL('../../..', import.meta.url));
 const BUNDLES: [string, string][] = [
@@ -138,6 +146,8 @@ const BUNDLES: [string, string][] = [
     .sort()
     .map((f) => [f.replace(/\.yaml$/, ''), readFileSync(join(ROOT, 'catalog/deploy', f), 'utf8')] as [string, string]),
   ['oct-storefront (deploy/upgrade.yaml)', readFileSync(join(ROOT, 'deploy/upgrade.yaml'), 'utf8')],
+  // What a plugin-only tool without a manifest of its own installs (resolveDeployYaml generates it).
+  ['generated plugin manifests', generatePluginManifests({ consolePlugin: 'oct-gen', image: 'quay.io/example/oct-gen:1.0.0-ocp4.22', displayName: 'Gen', version: '1.0.0' })],
 ];
 
 const preserved = (dep: Obj): string[] =>
@@ -216,6 +226,7 @@ const EXPECTED_PRESERVE_ENV: Record<string, Record<string, string[]>> = {
   'oct-storage-bench': { 'oct-storage-bench': [], 'benchmark-runner': ['AUTH_MODE'] },
   'oct-windows-builder': { 'oct-windows-builder': [], 'windows-builder': ['AUTH_MODE'] },
   'oct-storefront (deploy/upgrade.yaml)': { 'oct-storefront': [], 'catalog-service': ['AUTH_MODE', 'FETCH_YAML_ALLOWED_HOSTS', 'COMMUNITY_TOOLS_CATALOG_URL'] },
+  'generated plugin manifests': { 'oct-gen': [] },
 };
 
 describe('preserve-env in shipped bundles', () => {
@@ -303,5 +314,52 @@ describe('updating every shipped bundle over itself', () => {
         expect(c.resources, `${d.metadata.name} ${c.name}`).toEqual(NEW);
       }
     }
+  });
+});
+
+describe('generated plugin manifests: a tool installed before the readiness probe', () => {
+  const generated = (version: string) =>
+    generatePluginManifests({ consolePlugin: 'oct-gen', image: `quay.io/example/oct-gen:${version}-ocp4.22`, displayName: 'Gen', version });
+  /** What storefront 1.9.1 generated for the same tool at 1.0.0 (no readiness probe). */
+  const OLD = readFileSync(join(ROOT, 'src/utils/__tests__/fixtures/generated-plugin-manifests-1.9.1.yaml'), 'utf8');
+  const DEP = keyOf('Deployment', 'oct-gen', 'oct-gen');
+
+  it('get it on their next update (Update or Change version generates the manifests again), keeping the cluster state', async () => {
+    expect(OLD).not.toContain('readinessProbe');
+    // The fixture is today's manifests without the probe (and its comment), nothing else.
+    const today = (splitYamlDocs(generated('1.0.0')) as Obj[]).map((d) => {
+      if (d.kind === 'Deployment') for (const c of d.spec.template.spec.containers) delete c.readinessProbe;
+      return d;
+    });
+    expect(splitYamlDocs(OLD)).toEqual(today);
+    await installAndTune(OLD);
+    expect(store.get(DEP).spec.template.spec.containers[0].readinessProbe).toBeUndefined();
+
+    const log = await applyYaml(generated('1.1.0'), { extensionId: 'oct-test' });
+    expect(log).toContain('updated Deployment/oct-gen');
+    const dep = store.get(DEP);
+    const [plugin] = dep.spec.template.spec.containers;
+    expect(plugin.image).toBe('quay.io/example/oct-gen:1.1.0-ocp4.22');
+    expect(plugin.readinessProbe).toEqual({
+      httpGet: { path: '/plugin-manifest.json', port: 9443, scheme: 'HTTPS' },
+      initialDelaySeconds: 3,
+      periodSeconds: 10,
+      timeoutSeconds: 3,
+      successThreshold: 1,
+      failureThreshold: 3,
+    });
+    expect(plugin.livenessProbe).toBeUndefined();
+    // The preserve list as for every bundle: an admin's replicas, resources, env, volumes and tolerations stay.
+    expect(dep.spec.replicas).toBe(2);
+    expect(plugin.resources).toEqual(TUNED_RESOURCES);
+    expect(plugin.env).toEqual([{ name: 'ADMIN_EXTRA', value: 'x' }]);
+    expect(plugin.envFrom).toEqual([ADMIN_ENV_FROM]);
+    expect(plugin.volumeMounts).toContainEqual(ADMIN_MOUNT);
+    expect(dep.spec.template.spec.volumes).toContainEqual(ADMIN_VOLUME);
+    expect(dep.spec.template.spec.tolerations).toEqual(ADMIN_TOLERATIONS);
+
+    // Stable once there: the API server's probe defaults don't make every later apply write again.
+    const again = await applyYaml(generated('1.1.0'), { extensionId: 'oct-test' });
+    expect(again.filter((l) => !l.startsWith('exists '))).toEqual([]);
   });
 });

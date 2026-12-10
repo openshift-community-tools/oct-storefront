@@ -226,7 +226,11 @@ export type InstallContext = {
   rbacAdded?: { role: string; added: string[] }[];
   /** Set when the cluster's current RBAC couldn't be read, so rbacAdded is unknown. */
   rbacCompareError?: string;
-  /** A packaged upstream project (spec.upstream): it runs the upstream's own images. */
+  /**
+   * A packaged upstream project's release (spec.upstream on a row with its own manifest,
+   * upstreamRole 'packaged'): it runs the upstream's own images. Not set for a plugin-only
+   * row, where spec.upstream is only credit.
+   */
   upstream?: boolean;
 };
 

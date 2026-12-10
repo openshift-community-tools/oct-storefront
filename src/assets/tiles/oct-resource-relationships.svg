@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <!-- Resource relationships. Original art: a small ownership tree (one parent,
+       three children) on a red-and-white round badge. The two side edges curl
+       outward, with a small bow where each curl starts. -->
+  <circle cx="32" cy="32" r="30" fill="#FFFFFF" stroke="#D6203A" stroke-width="3"/>
+  <circle cx="32" cy="32" r="25.5" stroke="#F4C7CE" stroke-width="1.25"/>
+  <!-- Curling side edges -->
+  <path d="M27 21.5 C17 21, 13.5 28.5, 18.5 32.5 C22.5 35.5, 21 41.5, 14.5 43" stroke="#D6203A" stroke-width="3.4" stroke-linecap="round"/>
+  <path d="M37 21.5 C47 21, 50.5 28.5, 45.5 32.5 C41.5 35.5, 43 41.5, 49.5 43" stroke="#D6203A" stroke-width="3.4" stroke-linecap="round"/>
+  <!-- Bows where the curls start -->
+  <path d="M22.5 19.2 l-3.2 -2.6 l0.2 4.6 z M22.5 19.2 l-0.4 4.2 l3.6 -2.6 z" fill="#2B5BA8"/>
+  <path d="M41.5 19.2 l3.2 -2.6 l-0.2 4.6 z M41.5 19.2 l0.4 4.2 l-3.6 -2.6 z" fill="#2B5BA8"/>
+  <!-- Straight edge to the middle child -->
+  <path d="M32 27 V41.5" stroke="#2B5BA8" stroke-width="3" stroke-linecap="round"/>
+  <!-- Nodes -->
+  <circle cx="32" cy="20.5" r="6.5" fill="#2B5BA8"/>
+  <circle cx="32" cy="20.5" r="2.4" fill="#FFFFFF"/>
+  <circle cx="14.5" cy="44.5" r="4" fill="#2B5BA8"/>
+  <circle cx="49.5" cy="44.5" r="4" fill="#2B5BA8"/>
+  <circle cx="32" cy="45.5" r="4.6" fill="#D6203A"/>
+</svg>

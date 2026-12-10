@@ -17,7 +17,7 @@
  * Without the API's sha, 1.8 clusters still pin the rows their own catalog has, but not
  * module releases that came out after their storefront.
  *
- * spec.upstream (a packaged upstream project's author and links, shown on tiles): an API
+ * spec.upstream (an upstream project's author and links, shown on tiles): an API
  * value must be the catalog's, and valid as the storefront parses it. A missing one, where
  * the catalog has one, fails from worker 1.5.0 (API_UPSTREAM_SINCE), when /health is
  * unreadable, or when any extension carries one; before that it is a note.
@@ -43,7 +43,7 @@ type ApiRow = {
 
 /** The first worker release whose catalog carries deploySHA256 (octools-stats-worker schema v7). */
 export const API_SHA_SINCE = '1.4.0';
-/** The first worker release whose catalog is to carry spec.upstream (schema v8, not released yet). */
+/** The first worker release whose catalog carries spec.upstream (octools-stats-worker schema v8). */
 export const API_UPSTREAM_SINCE = '1.5.0';
 
 export type ApiCheckOptions = {

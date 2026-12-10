@@ -227,7 +227,9 @@ export function checkModule(opts: Options, deps: Deps = {}): Result {
   // ── Module rules, before rendering ──
   const decl = findDeclaration(o);
   const plugin = decl.tool?.spec.consolePlugin || o.tool;
-  // A packaged upstream project runs the upstream's plugin image, found by its container.
+  // A packaged upstream project runs the upstream's plugin image, found by its container. This
+  // checks a module bundle, so its rows are module-owned: the only rows where spec.upstream
+  // changes the plugin image rules (on plugin-only rows it is credit only).
   const upstream = Boolean(decl.tool?.spec.upstream);
   // The minors the release serves: --minors, else the tool's range within the catalog's.
   // Explicit minors must be catalog minors within the tool's range too: rows for others fail the catalog.

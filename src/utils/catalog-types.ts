@@ -10,7 +10,7 @@ export const CACHE_CONFIGMAP = 'community-tools-cache';
 export const EXTERNAL_CONFIGMAP = 'community-tools-external';
 export const PLUGIN_ID = 'oct-storefront';
 /** Running storefront version — single source of truth. Must match package.json consolePlugin.version. */
-export const STOREFRONT_VERSION = '1.9.1';
+export const STOREFRONT_VERSION = '1.9.2';
 export const CATALOG_PROXY = '/api/proxy/plugin/oct-storefront/catalog-service';
 export const DEFAULT_CHANNEL = 'stable';
 
@@ -18,7 +18,8 @@ export type ToolCategory = 'compute' | 'storage' | 'network' | 'management';
 
 /**
  * A packaged upstream project (spec.upstream): the code lives in its author's repository,
- * and an OCT packaging repository releases it as a module-owned bundle. Every field is
+ * and an OCT packaging repository releases it as a module-owned bundle. On a tool with
+ * plugin-only rows it is credit only (the tile's author and issues link). Every field is
  * required; URLs are https (parseUpstream drops the block otherwise).
  */
 export type UpstreamProject = {
@@ -82,9 +83,11 @@ export type CommunityToolSpec = {
    */
   security?: SecuritySpec;
   /**
-   * Set for a packaged upstream project: its rows' plugin image is the upstream's own,
-   * named by the `plugin` container of the Deployment named after consolePlugin and
-   * pinned by digest in the row (docs/extension-standard.md, "Packaged upstream projects").
+   * Set for a packaged upstream project: its module-owned rows' plugin image is the
+   * upstream's own, named by the `plugin` container of the Deployment named after
+   * consolePlugin and pinned by digest in the row (docs/extension-standard.md, "Packaged
+   * upstream projects"). On plugin-only rows it is credit only; their images follow the
+   * usual rules.
    */
   upstream?: UpstreamProject;
   /**
@@ -265,6 +268,19 @@ export function versionKey(row: ToolVersion): string {
 }
 
 /** Canonical registry tag: `<semver>-ocp<major.minor>` (e.g. `1.1.0-ocp4.22`). */
+/**
+ * What spec.upstream means for one row: 'packaged' when the row brings its own manifest
+ * (deployURL or deployYAML, on the row or the tool: a packaged upstream project's
+ * release, whose bundle runs the upstream's images), 'credit' on a plugin-only row (no
+ * manifest of its own: generated manifests or a bundled file, running the row's image),
+ * undefined without spec.upstream. The review and the policy word it per row.
+ */
+export function upstreamRole(tool: CommunityTool, row?: ToolVersion): 'packaged' | 'credit' | undefined {
+  if (!tool.spec.upstream) return undefined;
+  const own = row?.deployURL?.trim() || row?.deployYAML?.trim() || tool.spec.deployURL?.trim() || tool.spec.deployYAML?.trim();
+  return own ? 'packaged' : 'credit';
+}
+
 export function combinedImageTag(semver: string, ocpMinor: string): string {
   const v = (semver || '').replace(/^v/, '').trim();
   const ocp = parseVersionFilter(ocpMinor);

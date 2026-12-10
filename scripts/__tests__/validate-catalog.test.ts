@@ -363,15 +363,145 @@ ${minors.map((m) => `    - version: "1.0.0"\n      channel: stable\n      opensh
     expect(r.code).toBe(0);
   });
 
-  it("fails an upstream row whose image isn't pinned, or that isn't module-owned", () => {
-    let r = run(fixture((c) => c + upstreamTool(UPSTREAM, 'quay.io/upstream-org/console-plugin:v0.3.0')));
+  it("fails a module-owned upstream row whose image isn't pinned", () => {
+    const r = run(fixture((c) => c + upstreamTool(UPSTREAM, 'quay.io/upstream-org/console-plugin:v0.3.0')));
     expect(r.out).toContain(
       "ERROR: oct-range v1.0.0 image=quay.io/upstream-org/console-plugin:v0.3.0: a packaged upstream project's row names the plugin pinned as registry/repo:tag@sha256:<digest>",
     );
     expect(r.code).toBe(1);
-    r = run(fixture((c) => c + upstreamTool(UPSTREAM, undefined, '')));
-    expect(r.out).toContain('ERROR: oct-range v1.0.0: a packaged upstream project (spec.upstream) releases module-owned bundles: set deployURL and deploySHA256');
+  });
+
+  // ── spec.upstream on plugin-only rows: credit only ──
+
+  const PLUGIN_ONLY_IMAGE = 'quay.io/jane/oct-range:1.0.0-ocp4.22';
+  const HINT = "(spec.upstream is credit only on a plugin-only row, whose image is the plugin's <version>-ocp<minor> tag;";
+
+  it('accepts spec.upstream on a tool whose rows are plugin-only, as credit: the image is the usual public combined tag', () => {
+    const r = run(fixture((c) => c + upstreamTool(UPSTREAM, PLUGIN_ONLY_IMAGE, '')));
+    expect(r.out).toContain('OK:    oct-range: plugin-only, upstream credit, by Jane Doe (https://github.com/upstream-org/project)');
+    expect(r.out).toContain('Every (tool, version) has a row for each OpenShift minor it supports, with the right image');
+    expect(r.out).toContain('All checks passed');
+    expect(r.code).toBe(0);
+    // Both minors, as for any plugin-only tool without a range.
+    const both = rangedTool(UPSTREAM, ['4.21', '4.22'], (m) => `quay.io/jane/oct-range:1.0.0-ocp${m}`);
+    expect(run(fixture((c) => c + both)).code).toBe(0);
+  });
+
+  /** The same tool under the name oct-range-<i>, so one run checks several. */
+  const named = (tool: string, i: number) => tool.replace('name: oct-range\n', `name: oct-range-${i}\n`);
+
+  it('keeps the plugin-only image rules on such rows: a digest-pinned or non -ocp<minor> image fails, as without spec.upstream', () => {
+    const cases = [
+      `quay.io/upstream-org/console-plugin:v0.3.0@sha256:${D}`, // what a packaged upstream project's row names
+      `${PLUGIN_ONLY_IMAGE}@sha256:${D}`, // the right tag, pinned
+      'quay.io/upstream-org/console-plugin:v0.3.0', // the upstream's own tag
+      'quay.io/jane/oct-range:1.0.0-ocp4.21', // another minor's tag
+    ];
+    const r = run(fixture((c) => c + cases.map((image, i) => named(upstreamTool(UPSTREAM, image, ''), i)).join('')));
+    // Refused exactly where a plugin-only row without spec.upstream is.
+    const plain = run(fixture((c) => c + cases.map((image, i) => named(upstreamTool('', image, ''), i)).join('')));
+    cases.forEach((image, i) => {
+      expect(r.out, image).toContain(`ERROR: oct-range-${i} v1.0.0 ocp=4.22 image=${image} should end with -ocp4.22 ${HINT}`);
+      expect(plain.out, image).toContain(`ERROR: oct-range-${i} v1.0.0 ocp=4.22 image=${image} should end with -ocp4.22\n`);
+    });
     expect(r.code).toBe(1);
+    expect(plain.out).not.toContain(HINT);
+    expect(plain.code).toBe(1);
+  });
+
+  it('fails a row of an upstream tool that is neither module-owned nor plugin-only', () => {
+    const cases = [
+      [`      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-range/${'c'.repeat(40)}/deploy/bundle.yaml\n`, 'deployURL'],
+      [`      deploySHA256: "${'b'.repeat(64)}"\n`, 'deploySHA256'],
+      ['      deployYAML: "apiVersion: v1"\n', 'deployYAML'],
+    ];
+    const r = run(fixture((c) => c + cases.map(([extra], i) => named(upstreamTool(UPSTREAM, PLUGIN_ONLY_IMAGE, extra), i)).join('')));
+    cases.forEach(([, fields], i) => {
+      expect(r.out, fields).toContain(
+        `ERROR: oct-range-${i} v1.0.0: a row of a tool with spec.upstream is module-owned (deployURL and deploySHA256) or plugin-only (no deployURL, deploySHA256 or deployYAML), but this one sets only ${fields}`,
+      );
+    });
+    expect(r.code).toBe(1);
+    // A blank deployYAML is no manifest, as in the storefront: still plugin-only.
+    expect(run(fixture((c) => c + upstreamTool(UPSTREAM, PLUGIN_ONLY_IMAGE, '      deployYAML: "  "\n'))).code).toBe(0);
+  });
+
+  it('counts manifest fields as the storefront reads them, trimmed: a blank deployURL or sha is none', () => {
+    const url = `      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-range/${'c'.repeat(40)}/deploy/bundle.yaml\n`;
+    const sha = `      deploySHA256: "${'b'.repeat(64)}"\n`;
+    const cases = [
+      [`      deployURL: " "\n${sha}`, 'deploySHA256'],
+      [`${url}      deploySHA256: "  "\n`, 'deployURL'],
+    ];
+    const r = run(fixture((c) => c + cases.map(([extra], i) => named(upstreamTool(UPSTREAM, undefined, extra), i)).join('')));
+    cases.forEach(([, fields], i) => {
+      expect(r.out, fields).toContain(`ERROR: oct-range-${i} v1.0.0: a row of a tool with spec.upstream is module-owned (deployURL and deploySHA256) or plugin-only (no deployURL, deploySHA256 or deployYAML), but this one sets only ${fields}`);
+      // Not a packaged upstream project: no row is module-owned.
+      expect(r.out).toContain(`OK:    oct-range-${i}: plugin-only, upstream credit, by Jane Doe`);
+    });
+    expect(r.code).toBe(1);
+  });
+
+  it('refuses spec.deployURL and spec.deployYAML on a tool with spec.upstream', () => {
+    const toolLevel = (field: string) => upstreamTool(UPSTREAM, PLUGIN_ONLY_IMAGE, '').replace('  minOpenShift: "4.22"\n', `  minOpenShift: "4.22"\n${field}`);
+    const r = run(
+      fixture(
+        (c) =>
+          c +
+          named(toolLevel(`  deployURL: https://raw.githubusercontent.com/jane/oct-range/${'c'.repeat(40)}/deploy/bundle.yaml\n`), 0) +
+          named(toolLevel('  deployYAML: "apiVersion: v1"\n'), 1),
+      ),
+    );
+    expect(r.out).toContain('ERROR: oct-range-0: a tool with spec.upstream sets its manifests on its rows (module-owned rows) or nowhere (plugin-only rows), not as spec.deployURL');
+    expect(r.out).toContain('ERROR: oct-range-1: a tool with spec.upstream sets its manifests on its rows (module-owned rows) or nowhere (plugin-only rows), not as spec.deployYAML');
+    expect(r.code).toBe(1);
+  });
+
+  // ── Rows without a manifest of their own next to rows with one (withoutOwnManifest) ──
+
+  const PLUGIN_ROW = `    - version: "0.9.0"\n      channel: stable\n      openshift: ["4.22"]\n      image: quay.io/jane/oct-range:0.9.0-ocp4.22\n`;
+  const REFUSED = "v0.9.0: has no manifest of its own while the tool's other rows bring theirs, and the storefront has no catalog/deploy file for it: the storefront refuses to install it from generated plugin-only manifests";
+
+  it('refuses a row without a manifest next to rows with one when the storefront has no bundled file, as the storefront does, upstream or not', () => {
+    const plain = MODULE.replace('/oct-range/', '/oct-range-1/');
+    const r = run(
+      fixture(
+        (c) =>
+          c +
+          named(upstreamTool(UPSTREAM) + PLUGIN_ROW, 0) + // a packaged upstream project with an older plugin-only row
+          named(upstreamTool('', 'quay.io/jane/oct-range:1.0.0-ocp4.22', plain) + PLUGIN_ROW, 1) + // the same without spec.upstream
+          named(upstreamTool('', 'quay.io/jane/oct-range:1.0.0-ocp4.22', '      deployYAML: "apiVersion: v1"\n') + PLUGIN_ROW, 2), // next to inline YAML
+      ),
+    );
+    for (const i of [0, 1, 2]) expect(r.out).toContain(`ERROR: oct-range-${i} ${REFUSED}`);
+    expect(r.out).not.toMatch(/oct-range-\d v1\.0\.0/);
+    expect(r.code).toBe(1);
+  });
+
+  it('accepts such rows when the tool sets a manifest for every row, or alone (bundled tools pass on the real catalog)', () => {
+    const withToolManifest = upstreamTool('', 'quay.io/jane/oct-range:1.0.0-ocp4.22', '      deployYAML: "apiVersion: v1"\n')
+      .replace('  minOpenShift: "4.22"\n', '  minOpenShift: "4.22"\n  deployYAML: "apiVersion: v1"\n') + PLUGIN_ROW;
+    const r = run(fixture((c) => c + withToolManifest + named(upstreamTool(UPSTREAM, PLUGIN_ONLY_IMAGE, '') + PLUGIN_ROW, 1)));
+    expect(r.out).not.toContain(REFUSED);
+    expect(r.code).toBe(0);
+  });
+
+  // ── Plugin-only rows name exactly the tag the storefront installs (imageForRow) ──
+
+  it('requires a plugin-only row to name the tag <version>-ocp<minor>, not just one ending in -ocp<minor>', () => {
+    const cases = [
+      'quay.io/jane/oct-range:2.0.0-ocp4.22', // another version's tag
+      'quay.io/jane/oct-range:latest-ocp4.22', // not a version at all
+      'quay.io/jane/oct-range-ocp4.22', // no tag
+    ];
+    const r = run(fixture((c) => c + cases.map((image, i) => named(upstreamTool('', image, ''), i)).join('') + named(upstreamTool(UPSTREAM, cases[0], ''), 9)));
+    cases.forEach((image, i) => {
+      expect(r.out, image).toContain(`ERROR: oct-range-${i} v1.0.0 ocp=4.22 image=${image}: a plugin-only row names the plugin by the tag 1.0.0-ocp4.22 (the storefront installs <repo>:<version>-ocp<minor>)\n`);
+    });
+    expect(r.out).toContain(`ERROR: oct-range-9 v1.0.0 ocp=4.22 image=${cases[0]}: a plugin-only row names the plugin by the tag 1.0.0-ocp4.22 (the storefront installs <repo>:<version>-ocp<minor>) ${HINT}`);
+    expect(r.code).toBe(1);
+    // A row with its own manifest keeps the -ocp<minor> rule only (its bundle names the plugin).
+    expect(run(fixture((c) => c + upstreamTool('', 'quay.io/jane/oct-range:2.0.0-ocp4.22', '      deployYAML: "apiVersion: v1"\n'))).code).toBe(0);
   });
 
   it('keeps the -ocp<minor> rule for tools without spec.upstream', () => {

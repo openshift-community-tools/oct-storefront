@@ -6,9 +6,16 @@
 #   2. Every image tag in catalog/deploy/*.yaml exists on the registry
 #   3. Each (tool, semver) has a row for every catalog minor (4.21, 4.22) within the tool's
 #      spec.minOpenShift / spec.maxOpenShift (both when it sets neither), and none outside them
-#   4. The 4.21 row points at a -ocp4.21 tag and 4.22 at -ocp4.22; a packaged upstream
-#      project's rows (spec.upstream) instead name the plugin pinned as registry/repo:tag@sha256
-#      and are module-owned (deployURL and deploySHA256; security-check checks the image)
+#   4. The 4.21 row points at a -ocp4.21 tag and 4.22 at -ocp4.22, and a plugin-only row (no
+#      manifest of its own) at exactly <version>-ocp<minor>, the tag the storefront installs
+#      (imageForRow); a packaged upstream project's module-owned rows (spec.upstream, deployURL
+#      and deploySHA256) instead name the plugin pinned as registry/repo:tag@sha256
+#      (security-check checks the image). A tool with spec.upstream may also have plugin-only
+#      rows (no deployURL, deploySHA256 or deployYAML): there spec.upstream is credit only, and
+#      the plugin-only rules apply. Any other row of such a tool (a deployURL without a sha,
+#      inline deployYAML) fails. Manifest fields count as the storefront reads them: trimmed.
+#      As the storefront refuses it (withoutOwnManifest), a row without a manifest of its own
+#      fails when the tool's other rows bring theirs and there is no catalog/deploy file for it.
 #   5. Deploy YAML image tags match the newest catalog version for that tool among
 #      rows without a manifest of their own (module-owned rows bring their own bundle,
 #      so a bundled file stays at the last version that installs from it; each tool with such
@@ -22,7 +29,10 @@
 #      carry no data (the storefront seeds the cache from its bundled catalog and writes
 #      the external tools list; data here would come back on every re-apply)
 #  10. spec.upstream, when set: git and issues are https URLs, author is a non-empty name
-#      (at most 100 characters), and nothing else (the storefront drops a block that isn't)
+#      (at most 100 characters), and nothing else (the storefront drops a block that isn't).
+#      Allowed on packaged upstream projects (module-owned rows) and, as credit only, on tools
+#      with plugin-only rows (check 4 checks the rows); never with spec.deployURL or
+#      spec.deployYAML (a manifest for every row)
 #
 # Fails closed: a check that cannot run (bad YAML, missing Python module) stops the
 # script with a non-zero exit instead of reporting success. Catalog data reaches
@@ -105,8 +115,19 @@ fi
 echo ""
 
 # Use python3 to parse multi-doc YAML and extract structured data into $ROWS
-python3 - "$CATALOG" > "$ROWS" <<'PY'
-import yaml, json, sys
+python3 - "$CATALOG" "$DEPLOY_DIR" > "$ROWS" <<'PY'
+import os, yaml, json, sys
+deploy_dir = sys.argv[2]
+
+def field(o, *keys):
+    # A manifest field as the storefront reads it (parse-tools.ts trims every field, and
+    # reads deployUrl/deploySha256 too): blank is none.
+    for k in keys:
+        value = str(o.get(k) or '').strip()
+        if value:
+            return value
+    return ''
+
 tools = []
 with open(sys.argv[1]) as f:
     for doc in yaml.safe_load_all(f):
@@ -115,22 +136,31 @@ with open(sys.argv[1]) as f:
         name = doc['metadata'].get('name', '')
         spec = doc.get('spec', {})
         versions = spec.get('versions', [])
+        # A file compiled into the storefront (BUNDLED_DEPLOY, by id or plugin; check 6 keeps
+        # every file registered there), which rows without a manifest of their own install.
+        bundled = any(os.path.isfile(os.path.join(deploy_dir, f'{key}.yaml')) for key in (name, spec.get('consolePlugin')) if key)
         for v in versions:
             openshift = v.get('openshift', [])
+            url, sha, inline = field(v, 'deployURL', 'deployUrl'), field(v, 'deploySHA256', 'deploySha256'), field(v, 'deployYAML')
             tools.append({
                 'tool': name,
                 'version': v.get('version', ''),
                 'openshift': [str(m) for m in (openshift if isinstance(openshift, list) else [openshift])],
                 'image': v.get('image', ''),
                 'channel': v.get('channel', 'stable'),
-                # The row brings its own manifest (module-owned bundle, or inline); a
-                # blank deployYAML is none, as in the storefront.
-                'ownManifest': bool(v.get('deployURL') or str(v.get('deployYAML') or '').strip()),
-                'moduleOwned': bool(v.get('deployURL') and v.get('deploySHA256')),
-                # The tool's range of OpenShift minors, and whether it is a packaged upstream project.
+                # The row brings its own manifest (module-owned bundle, or inline).
+                'ownManifest': bool(url or inline),
+                'moduleOwned': bool(url and sha),
+                # The manifest fields it sets; none: a plugin-only row (generated manifests, or a bundled file).
+                'manifestFields': [k for k, value in (('deployURL', url), ('deploySHA256', sha), ('deployYAML', inline)) if value],
+                # The tool's range of OpenShift minors, whether it is a packaged upstream project,
+                # whether it sets a manifest for every row (spec.deployURL/deployYAML), and whether
+                # the storefront has a bundled file for it.
                 'minOpenShift': str(spec.get('minOpenShift') or ''),
                 'maxOpenShift': str(spec.get('maxOpenShift') or ''),
                 'upstream': spec.get('upstream') is not None,
+                'toolManifest': bool(field(spec, 'deployURL', 'deployUrl') or field(spec, 'deployYAML')),
+                'bundled': bundled,
             })
 json.dump(tools, sys.stdout)
 PY
@@ -155,6 +185,9 @@ groups = {}
 for r in rows:
     key = (r['tool'], r['version'])
     groups.setdefault(key, []).append(r)
+
+# Tools some of whose rows bring their own manifest (withoutOwnManifest in catalog-actions.ts).
+with_manifests = {r['tool'] for r in rows if r['ownManifest']}
 
 issues = []
 bad_range = set()
@@ -187,17 +220,40 @@ for (tool, ver), entries in sorted(groups.items()):
             issues.append(f'{tool} v{ver} has an openshift {m} row, outside the tool\'s spec.minOpenShift/maxOpenShift ({lo_text or "-"}..{hi_text or "-"})')
 
     for e in entries:
-        if e['upstream']:
-            # A packaged upstream project: the row names the plugin pinned, as its bundle has it.
-            if not e['moduleOwned']:
-                issues.append(f'{tool} v{ver}: a packaged upstream project (spec.upstream) releases module-owned bundles: set deployURL and deploySHA256')
+        if e['upstream'] and e['moduleOwned']:
+            # A packaged upstream project's release: the row names the plugin pinned, as its bundle has it.
             if e['image'] and not PINNED.match(e['image']):
                 issues.append(f'{tool} v{ver} image={e["image"]}: a packaged upstream project\'s row names the plugin pinned as registry/repo:tag@sha256:<digest> (as the render script prints it)')
             continue
+        if e['upstream'] and e['manifestFields']:
+            issues.append(f'{tool} v{ver}: a row of a tool with spec.upstream is module-owned (deployURL and deploySHA256) or plugin-only (no deployURL, deploySHA256 or deployYAML), but this one sets only {", ".join(e["manifestFields"])}')
+            continue
+        plugin_only = not e['manifestFields'] and not e['toolManifest']
+        # The storefront refuses a row without a manifest when the tool's other rows bring
+        # theirs and it has no bundled file: generated plugin-only manifests would run this
+        # version's plugin against the rest of the tool at another version.
+        if plugin_only and tool != 'oct-storefront' and not e['bundled'] and tool in with_manifests:
+            issues.append(f'{tool} v{ver}: has no manifest of its own while the tool\'s other rows bring theirs, and the storefront has no catalog/deploy file for it: the storefront refuses to install it from generated plugin-only manifests (give the row its own manifest, or remove it)')
+            continue
+        # Every other row, plugin-only rows of a tool with spec.upstream included (credit only
+        # there): the plugin is the row's combined tag for its minor.
+        hint = (' (spec.upstream is credit only on a plugin-only row, whose image is the plugin\'s <version>-ocp<minor> tag;'
+                ' a packaged upstream project\'s release is module-owned: set deployURL and deploySHA256)') if e['upstream'] else ''
+        semver = str(e['version']).strip()
+        semver = semver[1:] if semver.startswith('v') else semver
         for m in e['openshift']:
             expected_suffix = f'-ocp{m}'
-            if e['image'] and not e['image'].endswith(expected_suffix):
-                issues.append(f'{tool} v{ver} ocp={m} image={e["image"]} should end with {expected_suffix}')
+            if not e['image']:
+                continue
+            if not e['image'].endswith(expected_suffix):
+                issues.append(f'{tool} v{ver} ocp={m} image={e["image"]} should end with {expected_suffix}{hint}')
+                continue
+            # A plugin-only row installs <repo>:<version>-ocp<minor> (imageForRow rewrites the
+            # tag): the tag listed, and checked in the registry, must be exactly that one.
+            image = e['image']
+            tag = image[image.rfind(':') + 1:] if image.rfind(':') > image.rfind('/') else ''
+            if plugin_only and semver and tag != f'{semver}{expected_suffix}':
+                issues.append(f'{tool} v{ver} ocp={m} image={image}: a plugin-only row names the plugin by the tag {semver}{expected_suffix} (the storefront installs <repo>:<version>-ocp<minor>){hint}')
 
 for i in issues:
     print(i)
@@ -413,6 +469,14 @@ UPSTREAM_ISSUES=$(python3 - "$CATALOG" <<'PY'
 import re, sys, yaml
 from urllib.parse import urlsplit
 
+def field(o, *keys):
+    # As the storefront reads it: trimmed, blank is none.
+    for k in keys:
+        value = str(o.get(k) or '').strip()
+        if value:
+            return value
+    return ''
+
 def https(v):
     if not isinstance(v, str) or v != v.strip():
         return False
@@ -444,14 +508,22 @@ for d in yaml.safe_load_all(open(sys.argv[1])):
     if not isinstance(author, str) or not author.strip() or len(author.strip()) > 100 or re.search(hidden, author):
         print(f'BAD {name} spec.upstream.author must be a non-empty name of at most 100 characters, without control or invisible formatting characters (got {author!r})')
     else:
-        print(f'OK {name} by {author.strip()} ({up.get("git")})')
+        # Module-owned rows make it a packaged upstream project; on plugin-only rows it is credit only.
+        rows = (d.get('spec') or {}).get('versions') or []
+        kind = 'packaged upstream project' if any(field(v, 'deployURL', 'deployUrl') and field(v, 'deploySHA256', 'deploySha256') for v in rows) else 'plugin-only, upstream credit'
+        print(f'OK {name} {kind}, by {author.strip()} ({up.get("git")})')
+    # Every row's manifest decides what spec.upstream means for it (check 4), so a manifest for
+    # every row at the tool level would make that unclear: none on such a tool.
+    tool_level = [k for k, keys in (('deployURL', ('deployURL', 'deployUrl')), ('deployYAML', ('deployYAML',))) if field(d.get('spec') or {}, *keys)]
+    if tool_level:
+        print(f'BAD {name} a tool with spec.upstream sets its manifests on its rows (module-owned rows) or nowhere (plugin-only rows), not as spec.{" or spec.".join(tool_level)}')
 PY
 )
 if [[ -z "$UPSTREAM_ISSUES" ]]; then
   green "no tool sets spec.upstream"
 else
   while read -r status tool rest; do
-    if [[ "$status" == "OK" ]]; then green "$tool: packaged upstream project, $rest"
+    if [[ "$status" == "OK" ]]; then green "$tool: $rest"
     else error "$tool: $rest"; fi
   done <<< "$UPSTREAM_ISSUES"
 fi

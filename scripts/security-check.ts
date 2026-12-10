@@ -185,6 +185,8 @@ for (const t of tools) {
     moduleBundles.add(id);
     if (m.local) localModules.add(id);
     checkModuleBundle(m.text, src.minStorefront).forEach((e) => rowErrors.push(`${at}: ${e}`));
+    // spec.upstream changes the plugin image rules only here, for module-owned rows; on plugin-only
+    // rows (no deployURL) it is credit only, and validate-catalog.sh checks their combined tags.
     moduleImageChecks.push({ at, text: m.text, plugin: t.spec.consolePlugin, row: src, upstream: Boolean(t.spec.upstream) });
   }
   const versions = t.spec.versions || [];

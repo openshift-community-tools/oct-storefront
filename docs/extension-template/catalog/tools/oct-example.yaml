@@ -7,9 +7,11 @@
 #
 # A plugin-only tool (no backend, no companions) drops spec.security.backend and rbac,
 # and its rows carry only version, channel, openshift, image and gitRef: for a new tool
-# the storefront then generates the plugin's Namespace, Deployment, Service,
-# NetworkPolicy and ConsolePlugin itself (existing tools install from their file in the
-# storefront's catalog/deploy/).
+# the storefront then generates the plugin's Namespace, Deployment (Ready once the image
+# serves /plugin-manifest.json over HTTPS on 9443), Service, NetworkPolicy and
+# ConsolePlugin itself (existing tools install from their file in the storefront's
+# catalog/deploy/). It may also set spec.upstream (git, author, issues) to credit the
+# plugin's author on its tile; on plugin-only rows that is all it does.
 apiVersion: communitytools.io/v1alpha1
 kind: CommunityTool
 metadata:
