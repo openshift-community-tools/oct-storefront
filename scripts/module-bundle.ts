@@ -39,7 +39,7 @@ export const PREVIEW_HEADER = '# PREVIEW';
  * The OpenShift minors the catalog supports: OCP_MINORS in validate-catalog.sh and
  * SUPPORTED in render-module-bundle.sh.
  */
-export const CATALOG_MINORS = ['4.21', '4.22'];
+export const CATALOG_MINORS = ['4.21', '4.22', '5.0'];
 
 const MINOR = /^(\d+)\.(\d+)/;
 const minorKey = (m: string) => (MINOR.exec(String(m).trim()) || []).slice(1, 3).map((n) => parseInt(n, 10));

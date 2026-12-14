@@ -42,8 +42,14 @@ spec:
   validatedOn:
     - "4.21"
     - "4.22"
+    - "5.0"
   minOpenShift: "4.21"
   versions:
+    - version: "0.1.1"
+      channel: stable
+      openshift: ["5.0"]
+      image: quay.io/openshift-community-tools/oct-must-gather:0.1.1-ocp5.0
+      gitRef: v0.1.1
     - version: "0.1.1"
       channel: stable
       openshift: ["4.21"]

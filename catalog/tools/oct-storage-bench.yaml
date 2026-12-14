@@ -22,6 +22,7 @@ spec:
   validatedOn:
     - "4.21"
     - "4.22"
+    - "5.0"
   minOpenShift: "4.21"
   security:
     schema: 1
@@ -55,6 +56,14 @@ spec:
         - { kind: Secret, name: ceph-bench-config, cleanup: "Deleted when the run ends, also after a cancel; it exists only while a RADOS run is in progress.", why: "In openshift-storage, for each RADOS run: ceph.conf and the Ceph admin keyring, which the bench pod mounts as /etc/ceph." }
     secrets: { access: namespaced, why: "Ceph credentials for RADOS benchmarks, including the Ceph admin keyring, by name, in openshift-storage only: from 0.2.2 once the first RADOS run (or an admin) has bound ClusterRole oct-storage-bench-rados there, up to 0.2.1 through a Role in the bundle. The review rates it as privileged because openshift-storage is a platform namespace." }
   versions:
+    - version: "0.2.2"
+      channel: stable
+      openshift: ["5.0"]
+      image: quay.io/openshift-community-tools/oct-storage-bench:0.2.2-ocp5.0
+      gitRef: v0.2.2
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storage-bench/bd37c392793f4289cb1445e73e16ccbb664af69a/deploy/bundle.yaml
+      deploySHA256: "f350c898a2ca5c44eff4961dd66953246ce59b98c989873df29f7c12b812cbae"
+      minStorefront: "1.7.0"
     - version: "0.2.2"
       channel: stable
       openshift: ["4.21"]

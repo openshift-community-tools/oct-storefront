@@ -359,12 +359,16 @@ describe('checkModuleImages', () => {
 
 describe('helpers', () => {
   it("supportedMinors: the catalog's minors within the tool's spec.minOpenShift/maxOpenShift", () => {
-    expect(supportedMinors(undefined)).toEqual(['4.21', '4.22']);
-    expect(supportedMinors({ minOpenShift: '4.21' })).toEqual(['4.21', '4.22']);
-    expect(supportedMinors({ minOpenShift: '4.22' })).toEqual(['4.22']);
+    expect(supportedMinors(undefined)).toEqual(['4.21', '4.22', '5.0']);
+    expect(supportedMinors({ minOpenShift: '4.21' })).toEqual(['4.21', '4.22', '5.0']);
+    expect(supportedMinors({ minOpenShift: '4.22' })).toEqual(['4.22', '5.0']);
     expect(supportedMinors({ maxOpenShift: '4.21' })).toEqual(['4.21']);
+    expect(supportedMinors({ maxOpenShift: '4.22' })).toEqual(['4.21', '4.22']);
     expect(supportedMinors({ minOpenShift: '4.22.3', maxOpenShift: '4.22' })).toEqual(['4.22']);
-    expect(supportedMinors({ minOpenShift: '4.23' })).toEqual([]);
+    // Minors compare numerically across the major: 5.0 comes after 4.23.
+    expect(supportedMinors({ minOpenShift: '4.23' })).toEqual(['5.0']);
+    expect(supportedMinors({ minOpenShift: '5.0' })).toEqual(['5.0']);
+    expect(supportedMinors({ minOpenShift: '5.1' })).toEqual([]);
     // A malformed range supports nothing (validate-catalog.sh refuses it too).
     expect(supportedMinors({ minOpenShift: 'latest' })).toEqual([]);
     expect(supportedMinors({ maxOpenShift: 'v4' })).toEqual([]);

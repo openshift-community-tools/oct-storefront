@@ -18,10 +18,11 @@ afterEach(() => new Promise<void>((resolve) => setImmediate(resolve)));
 const ROOT = join(__dirname, '..', '..');
 const Q = 'quay.io/openshift-community-tools';
 const sha = (t: string | Buffer) => createHash('sha256').update(t).digest('hex');
-/** One build per release: both minors' tags serve the same manifest (D7). */
-const manifestOf = (ref: string) => `{"manifest":"${ref.replace(/-ocp4\.2[12]$/, '')}"}`;
+/** One build per release: every minor's tag serves the same manifest (D7). */
+const manifestOf = (ref: string) => `{"manifest":"${ref.replace(/-ocp\d+\.\d+$/, '')}"}`;
 const digestOf = (ref: string) => `sha256:${sha(manifestOf(ref))}`;
-const PUBLISHED = ['oct-x:1.3.0-ocp4.21', 'oct-x:1.3.0-ocp4.22', 'oct-x-runner:1.3.0-ocp4.21', 'oct-x-runner:1.3.0-ocp4.22'].map((r) => `${Q}/${r}`);
+const MINORS = ['4.21', '4.22', '5.0'];
+const PUBLISHED = ['oct-x:1.3.0', 'oct-x-runner:1.3.0'].flatMap((r) => MINORS.map((m) => `${Q}/${r}-ocp${m}`));
 
 const NAMESPACE = 'apiVersion: v1\nkind: Namespace\nmetadata:\n  name: oct-x\n';
 const deployment = (plugin: string, runner: string) => `---
@@ -139,7 +140,7 @@ describe('render-module-bundle.sh', () => {
     const commit = commitBundle();
     const rows = run();
     expect(rows.code).toBe(0);
-    for (const m of ['4.21', '4.22']) {
+    for (const m of MINORS) {
       expect(rows.out).toContain(
         `    - version: "1.3.0"\n      channel: stable\n      openshift: ["${m}"]\n      image: ${Q}/oct-x:1.3.0-ocp${m}\n` +
           `      gitRef: v1.3.0\n      deployURL: ${ROWS_URL(commit)}\n      deploySHA256: "${s}"\n      minStorefront: "1.7.0"\n`,
@@ -201,7 +202,7 @@ describe('render-module-bundle.sh', () => {
     expect(r.code).toBe(1);
   });
 
-  it('refuses minors that are different builds, or a missing minor (one bundle serves both)', () => {
+  it('refuses minors that are different builds, or a missing minor (one bundle serves every minor)', () => {
     const differ = Object.fromEntries(PUBLISHED.map((p) => [p, manifestOf(p)]));
     differ[`${Q}/oct-x-runner:1.3.0-ocp4.21`] = '{"another":"build"}';
     const r = setup({ registry: differ }).run();
@@ -210,8 +211,13 @@ describe('render-module-bundle.sh', () => {
 
     const missing = Object.fromEntries(PUBLISHED.filter((p) => !p.endsWith('oct-x:1.3.0-ocp4.21')).map((p) => [p, manifestOf(p)]));
     const m = setup({ registry: missing }).run();
-    expect(m.err).toContain(`${Q}/oct-x:1.3.0-ocp4.21 does not exist or is not public (publish every minor the release serves: 4.21 4.22)`);
+    expect(m.err).toContain(`${Q}/oct-x:1.3.0-ocp4.21 does not exist or is not public (publish every minor the release serves: 4.21 4.22 5.0)`);
     expect(m.code).toBe(1);
+
+    const no50 = Object.fromEntries(PUBLISHED.filter((p) => !p.endsWith('oct-x-runner:1.3.0-ocp5.0')).map((p) => [p, manifestOf(p)]));
+    const n = setup({ registry: no50 }).run();
+    expect(n.err).toContain(`${Q}/oct-x-runner:1.3.0-ocp5.0 does not exist or is not public (publish every minor the release serves: 4.21 4.22 5.0)`);
+    expect(n.code).toBe(1);
   });
 
   it("refuses a release tag that isn't on the bundle's commit, unless --preview; accepts it there", () => {
@@ -275,7 +281,7 @@ describe('render-module-bundle.sh', () => {
   });
 
   it('refuses a plugin image of another version, unless --preview, which marks the bundle and prints no rows', () => {
-    const registry = Object.fromEntries([...PUBLISHED, `${Q}/oct-x:1.2.0-ocp4.21`, `${Q}/oct-x:1.2.0-ocp4.22`].map((p) => [p, manifestOf(p)]));
+    const registry = Object.fromEntries([...PUBLISHED, ...MINORS.map((m) => `${Q}/oct-x:1.2.0-ocp${m}`)].map((p) => [p, manifestOf(p)]));
     const { sf, run, bundle } = setup({ plugin: `${Q}/oct-x:1.2.0-ocp4.22`, registry });
     const r = run();
     expect(r.err).toContain(`plugin image ${Q}/oct-x:1.2.0-ocp4.22 is not version 1.3.0`);
@@ -316,14 +322,15 @@ describe('render-module-bundle.sh', () => {
   it('--minors: a release for some OpenShift minors needs only their tags, and prints only their rows', () => {
     const only422 = Object.fromEntries(PUBLISHED.filter((p) => p.endsWith('-ocp4.22')).map((p) => [p, manifestOf(p)]));
     const { run, commitBundle } = setup({ registry: only422 });
-    expect(run().err).toContain('does not exist or is not public (publish every minor the release serves: 4.21 4.22)');
+    expect(run().err).toContain('does not exist or is not public (publish every minor the release serves: 4.21 4.22 5.0)');
     expect(run('--minors', '4.22').code).toBe(0);
     commitBundle();
     const rows = run('--minors', '4.22');
     expect(rows.code).toBe(0);
     expect(rows.out).toContain(`      openshift: ["4.22"]\n      image: ${Q}/oct-x:1.3.0-ocp4.22\n`);
     expect(rows.out).not.toContain('openshift: ["4.21"]');
-    // The same bundle for both minors: --minors changes the checks and the rows, never the bytes.
+    expect(rows.out).not.toContain('openshift: ["5.0"]');
+    // The same bundle for any set of minors: --minors changes the checks and the rows, never the bytes.
     const both = setup();
     expect(both.run('--minors', '4.21,4.22').code).toBe(0);
     const again = setup();
@@ -333,7 +340,7 @@ describe('render-module-bundle.sh', () => {
 
   it('--minors refuses a minor the catalog does not support', () => {
     const r = setup().run('--minors', '4.20');
-    expect(r.err).toContain('--minors: 4.20 is not an OpenShift minor the catalog supports (4.21 4.22)');
+    expect(r.err).toContain('--minors: 4.20 is not an OpenShift minor the catalog supports (4.21 4.22 5.0)');
     expect(r.code).toBe(1);
   });
 
@@ -354,6 +361,7 @@ describe('render-module-bundle.sh', () => {
       `    - version: "1.3.0"\n      channel: stable\n      openshift: ["4.22"]\n      image: ${upstream}@${digestOf(upstream)}\n      gitRef: v1.3.0\n      deployURL: ${ROWS_URL(commit)}\n`,
     );
     expect(rows.out).not.toContain('openshift: ["4.21"]');
+    expect(rows.out).not.toContain('openshift: ["5.0"]');
   });
 
   it('--upstream needs the plugin Deployment (--plugin, default --tool) with a container named plugin; --plugin needs --upstream', () => {

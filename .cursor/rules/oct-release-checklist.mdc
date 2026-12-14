@@ -48,7 +48,7 @@ Extensions with sidecars (discovery-service, benchmark-runner, windows-builder-b
 
 ## Storefront and companion-carrying tools
 
-- **Every storefront version bump adds the storefront's own `oct-storefront` rows (both minors).** Without them installed storefronts are never offered the release. `validate-catalog.sh` enforces it.
+- **Every storefront version bump adds the storefront's own `oct-storefront` rows (every minor).** Without them installed storefronts are never offered the release. `validate-catalog.sh` enforces it.
 - **The storefront updates itself from `deploy/upgrade.yaml`**, generated from `deploy/install.yaml` by `scripts/gen-upgrade-yaml.py` (no Job, no ConfigMaps). Regenerate it whenever `install.yaml` changes; storefront rows must point `deployURL` at it.
 - **A tool whose bundle has companions** (a CRD or an extra Deployment) releases a module-owned bundle: its rows bring their own manifest and need no storefront release. A companion-carrying tool that still installs from `catalog/deploy/oct-<name>.yaml` can only install that file's version from it; a new version of such a tool comes as its first module-owned release (or, in the old way, a regenerated file plus a storefront release, after which clusters update the storefront first).
 - **Upgrades converge** to the bundle (storefront 1.7.0 and later): the bundle wins for the tool's objects, including every env var it defines, except env vars listed in the Deployment's `communitytools.io/preserve-env` (always `AUTH_MODE`), env vars only the cluster has, replicas, admin-changed resources and scheduling. Secrets, PVCs and Namespaces are never touched; a changed binding `roleRef` is skipped and a changed Deployment selector refuses the update. Objects a release drops stay on clusters.
@@ -60,7 +60,7 @@ Extensions with sidecars (discovery-service, benchmark-runner, windows-builder-b
 
 - Every `versions[]` row **must** have a sibling row for the other supported minor.
 - Both image tags must exist and be **public** before committing the catalog rows.
-- The 4.21 row's `image` field must end in `-ocp4.21`; the 4.22 row in `-ocp4.22`.
+- Each row's `image` field ends in its own minor: the 4.21 row in `-ocp4.21`, the 4.22 row in `-ocp4.22`, the 5.0 row in `-ocp5.0`. Once a tool has a 5.0 row, every newer version needs one too.
 
 ## Storefront architecture (know what to restart)
 

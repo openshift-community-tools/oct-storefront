@@ -22,14 +22,13 @@ afterEach(() => new Promise<void>((resolve) => setImmediate(resolve)));
 const ROOT = join(__dirname, '..', '..');
 const Q = 'quay.io/openshift-community-tools';
 const sha = (t: string | Buffer) => createHash('sha256').update(t).digest('hex');
-/** One build per release: both minors' tags serve the same manifest. */
-const manifestOf = (ref: string) => `{"manifest":"${ref.replace(/-ocp4\.2[12]$/, '')}"}`;
+/** One build per release: every minor's tag serves the same manifest. */
+const manifestOf = (ref: string) => `{"manifest":"${ref.replace(/-ocp\d+\.\d+$/, '')}"}`;
+/** The catalog's OpenShift minors (CATALOG_MINORS). */
+const MINORS = ['4.21', '4.22', '5.0'];
 /** A packaged upstream project's plugin image: the upstream's registry and tag. */
 const UPSTREAM_PLUGIN = 'docker.io/upstream-org/console-plugin:v0.3.0';
-const PUBLISHED = [
-  ...['oct-x:1.3.0-ocp4.21', 'oct-x:1.3.0-ocp4.22', 'oct-x-runner:1.3.0-ocp4.21', 'oct-x-runner:1.3.0-ocp4.22'].map((r) => `${Q}/${r}`),
-  UPSTREAM_PLUGIN,
-];
+const PUBLISHED = [...['oct-x:1.3.0', 'oct-x-runner:1.3.0'].flatMap((r) => MINORS.map((m) => `${Q}/${r}-ocp${m}`)), UPSTREAM_PLUGIN];
 /** Tags the stub registry answers as missing or private. */
 const hidden = new Set<string>();
 const resolve = (ref: string) => {
@@ -383,7 +382,7 @@ describe('check-module.ts tag mode', { timeout: 30_000 }, () => {
     expect(r.failures).toEqual([]);
     expect(r.sources).toEqual(SOURCES); // the bundle header's order
     expect(r.sha256).toBe(sha(readFileSync(join(mod, 'deploy', 'bundle.yaml'))));
-    expect(r.rows).toContain(`      image: ${Q}/oct-x:1.3.0-ocp4.21\n      gitRef: v1.3.0\n`);
+    for (const m of MINORS) expect(r.rows).toContain(`      openshift: ["${m}"]\n      image: ${Q}/oct-x:1.3.0-ocp${m}\n      gitRef: v1.3.0\n`);
     expect(r.rows).toContain(`deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-x/${commit}/deploy/bundle.yaml\n      deploySHA256: "${r.sha256}"`);
   });
 
@@ -477,7 +476,8 @@ describe('check-module.ts command line', { timeout: 30_000 }, () => {
 
 // ── Tools that support only some OpenShift minors, and packaged upstream projects ──
 
-const ONLY_422 = TOOL.replace('  consolePlugin: oct-x\n', '  consolePlugin: oct-x\n  minOpenShift: "4.22"\n');
+/** From 4.22 on: 4.22 and 5.0 of the catalog's minors (minors compare numerically across the major). */
+const FROM_422 = TOOL.replace('  consolePlugin: oct-x\n', '  consolePlugin: oct-x\n  minOpenShift: "4.22"\n');
 const UPSTREAM_TOOL = TOOL.replace(
   '  consolePlugin: oct-x\n',
   '  consolePlugin: oct-x\n  upstream:\n    git: https://github.com/upstream-org/project\n    author: Jane Doe\n    issues: https://github.com/upstream-org/project/issues\n',
@@ -488,20 +488,21 @@ describe('check-module.ts OpenShift minors', { timeout: 30_000 }, () => {
   afterEach(() => hidden.clear());
 
   it("checks the minors within the tool's spec.minOpenShift/maxOpenShift by default, and prints rows for them only", () => {
-    const { release, check, git, unpublish } = setup({ tool: ONLY_422 });
-    expect(check().minors).toEqual(['4.22']);
+    const { release, check, git, unpublish } = setup({ tool: FROM_422 });
+    expect(check().minors).toEqual(['4.22', '5.0']);
     for (const ref of PUBLISHED.filter((r) => r.endsWith('-ocp4.21'))) unpublish(ref);
-    release('1.3.0', ['--minors', '4.22']);
+    release('1.3.0', ['--minors', '4.22 5.0']);
     git('tag', 'v1.3.0');
     const r = check({ tag: 'v1.3.0' });
     expect(r.failures).toEqual([]);
-    expect(r.text).toContain('minors:      OpenShift 4.22');
+    expect(r.text).toContain('minors:      OpenShift 4.22, 5.0');
     expect(r.rows).toContain('openshift: ["4.22"]');
+    expect(r.rows).toContain('openshift: ["5.0"]');
     expect(r.rows).not.toContain('4.21');
     // Asking for a minor outside the tool's range fails, as the catalog would refuse its row.
-    const both = check({ tag: 'v1.3.0', minors: ['4.21', '4.22'] });
-    expect(both.failed).toEqual(['OpenShift minors']);
-    expect(both.failures[0].items).toEqual(["4.21: outside oct-x's spec.minOpenShift/maxOpenShift (4.22..-); its rows may list only 4.22"]);
+    const outside = check({ tag: 'v1.3.0', minors: ['4.21', '4.22'] });
+    expect(outside.failed).toEqual(['OpenShift minors']);
+    expect(outside.failures[0].items).toEqual(["4.21: outside oct-x's spec.minOpenShift/maxOpenShift (4.22..-); its rows may list only 4.22, 5.0"]);
   });
 
   it('fails a malformed range, and a minor whose images are not published', () => {
@@ -512,16 +513,16 @@ describe('check-module.ts OpenShift minors', { timeout: 30_000 }, () => {
     for (const ref of PUBLISHED.filter((r) => r.endsWith('-ocp4.21'))) unpublish(ref);
     release('1.3.0', ['--minors', '4.22']);
     git('tag', 'v1.3.0');
-    // A tool supporting both minors is checked on both: 4.21's images are missing.
+    // A tool supporting every minor is checked on each: 4.21's images are missing.
     expect(check({ tag: 'v1.3.0' }).failures.find((x) => x.title === 'Images')!.items.join('\n')).toContain(`can't resolve ${Q}/oct-x:1.3.0-ocp4.21 without credentials`);
   });
 
-  it('keeps both minors for a tool without a range, and refuses a minor the catalog does not support', () => {
+  it('keeps every catalog minor for a tool without a range, and refuses a minor the catalog does not support', () => {
     const { check } = setup();
-    expect(check().minors).toEqual(['4.21', '4.22']);
+    expect(check().minors).toEqual(['4.21', '4.22', '5.0']);
     const r = check({ minors: ['4.20'] });
     expect(r.failed).toEqual(['OpenShift minors']);
-    expect(r.failures[0].items).toEqual(['4.20: not an OpenShift minor the catalog supports (4.21, 4.22)']);
+    expect(r.failures[0].items).toEqual(['4.20: not an OpenShift minor the catalog supports (4.21, 4.22, 5.0)']);
   });
 });
 
@@ -548,7 +549,7 @@ describe('check-module.ts packaged upstream projects (spec.upstream)', { timeout
     expect(r.failures).toEqual([]);
     const pinned = `${UPSTREAM_PLUGIN}@sha256:${sha(manifestOf(UPSTREAM_PLUGIN))}`;
     expect(readFileSync(join(mod, 'deploy', 'bundle.yaml'), 'utf8')).toContain(`image: ${pinned}`);
-    for (const m of ['4.21', '4.22']) expect(r.rows).toContain(`      openshift: ["${m}"]\n      image: ${pinned}\n      gitRef: v1.3.0\n`);
+    for (const m of MINORS) expect(r.rows).toContain(`      openshift: ["${m}"]\n      image: ${pinned}\n      gitRef: v1.3.0\n`);
   });
 });
 

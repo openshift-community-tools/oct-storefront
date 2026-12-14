@@ -20,6 +20,7 @@ spec:
   validatedOn:
     - "4.21"
     - "4.22"
+    - "5.0"
   minOpenShift: "4.21"
   security:
     schema: 1
@@ -522,6 +523,12 @@ spec:
       image: quay.io/openshift-community-tools/oct-storefront:1.9.1-ocp4.22
       gitRef: v1.9.1
       deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.9.1/deploy/upgrade.yaml
+    - version: "1.9.2"
+      channel: stable
+      openshift: ["5.0"]
+      image: quay.io/openshift-community-tools/oct-storefront:1.9.2-ocp5.0
+      gitRef: v1.9.2
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-storefront/v1.9.2/deploy/upgrade.yaml
     - version: "1.9.2"
       channel: stable
       openshift: ["4.21"]

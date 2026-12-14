@@ -224,8 +224,9 @@ ${text}`);
   });
 
   describe('check 5 with module-owned rows (the bundled file stays frozen)', () => {
+    // Every catalog minor: oct-storage-bench already lists 5.0, so a newer version needs it too.
     const sbRows = (extra: string) =>
-      ['4.21', '4.22']
+      ['4.21', '4.22', '5.0']
         .map(
           (m) =>
             `    - version: "9.9.9"\n      channel: stable\n      openshift: ["${m}"]\n` +
@@ -342,11 +343,63 @@ ${minors.map((m) => `    - version: "1.0.0"\n      channel: stable\n      opensh
     let r = run(fixture((c) => c + rangedTool('  minOpenShift: "4.22"\n', ['4.21', '4.22'])));
     expect(r.out).toContain("ERROR: oct-range v1.0.0 has an openshift 4.21 row, outside the tool's spec.minOpenShift/maxOpenShift (4.22..-)");
     expect(r.code).toBe(1);
-    r = run(fixture((c) => c + rangedTool('  minOpenShift: "4.23"\n', ['4.22'])));
-    expect(r.out).toContain("ERROR: oct-range: spec.minOpenShift/maxOpenShift (4.23..-) leaves none of the catalog's OpenShift minors (4.21, 4.22)");
+    r = run(fixture((c) => c + rangedTool('  minOpenShift: "5.1"\n', ['4.22'])));
+    expect(r.out).toContain("ERROR: oct-range: spec.minOpenShift/maxOpenShift (5.1..-) leaves none of the catalog's OpenShift minors (4.21, 4.22, 5.0)");
     r = run(fixture((c) => c + rangedTool('  minOpenShift: "latest"\n', ['4.22'])));
     expect(r.out).toContain('ERROR: oct-range: spec.minOpenShift/maxOpenShift (latest..-) is not <major>.<minor>');
     expect(r.code).toBe(1);
+  });
+
+  it('reads a range covering only a rolling minor the tool lists no row for yet as a range, not as one that leaves none', () => {
+    const r = run(fixture((c) => c + rangedTool('  minOpenShift: "5.0"\n', ['4.22'])));
+    expect(r.out).not.toContain('leaves none');
+    expect(r.out).toContain("ERROR: oct-range v1.0.0 has an openshift 4.22 row, outside the tool's spec.minOpenShift/maxOpenShift (5.0..-)");
+    expect(r.code).toBe(1);
+  });
+
+  // ── A rolling minor (ROLLING_MINORS, 5.0): required from a tool's first version that lists it on ──
+
+  /** A plugin-only tool with, for each [version, minors], a row per minor. */
+  const rollingTool = (versions: [string, string[]][]) => `
+---
+apiVersion: communitytools.io/v1alpha1
+kind: CommunityTool
+metadata:
+  name: oct-rolling
+spec:
+  displayName: Rolling
+  category: management
+  versions:
+${versions
+  .flatMap(([v, minors]) => minors.map((m) => `    - version: "${v}"\n      channel: stable\n      openshift: ["${m}"]\n      image: quay.io/example/oct-rolling:${v}-ocp${m}\n`))
+  .join('')}`;
+  const NOTE_50 = /^note: {2}no OpenShift 5\.0 rows yet: (.*)$/m;
+
+  it('requires 5.0 from the first version that lists it on, without backfilling older versions', () => {
+    const r = run(fixture((c) => c + rollingTool([['1.1.0', ['4.21', '4.22', '5.0']], ['1.0.0', ['4.21', '4.22']]])));
+    expect(r.out).not.toContain('oct-rolling v1.0.0 has no openshift 5.0 row');
+    expect(r.out).toContain('Every (tool, version) has a row for each OpenShift minor it supports, with the right image');
+    expect(r.out.match(NOTE_50)?.[1] ?? '').not.toMatch(/\boct-rolling\b/);
+    expect(r.out).toContain('All checks passed');
+    expect(r.code).toBe(0);
+  });
+
+  it('fails a version after the first one with a 5.0 row that has no 5.0 row', () => {
+    const r = run(fixture((c) => c + rollingTool([['1.2.0', ['4.21', '4.22']], ['1.1.0', ['4.21', '4.22', '5.0']], ['1.0.0', ['4.21', '4.22']]])));
+    expect(r.out).toContain('ERROR: oct-rolling v1.2.0 has no openshift 5.0 row');
+    expect(r.out).not.toContain('oct-rolling v1.0.0 has no openshift 5.0 row');
+    expect(r.out).not.toContain('All checks passed');
+    expect(r.code).toBe(1);
+  });
+
+  it('notes, without failing, a tool that lists no 5.0 rows yet', () => {
+    const r = run(fixture((c) => c + rollingTool([['1.1.0', ['4.21', '4.22']], ['1.0.0', ['4.21', '4.22']]])));
+    expect(r.out).toMatch(NOTE_50);
+    expect(r.out.match(NOTE_50)![1].split(', ')).toContain('oct-rolling');
+    expect(r.out).not.toContain('has no openshift 5.0 row');
+    expect(r.out).toContain('Every (tool, version) has a row for each OpenShift minor it supports, with the right image');
+    expect(r.out).toContain('All checks passed');
+    expect(r.code).toBe(0);
   });
 
   // ── Packaged upstream projects (spec.upstream) ──

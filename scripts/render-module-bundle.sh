@@ -42,7 +42,7 @@
 #   --out <file>       where to write the bundle, relative to the repository root (default:
 #                      deploy/bundle.yaml); the rows always point at deploy/bundle.yaml
 #   --minors "<m> ..." the OpenShift minors the release serves, separated by spaces or commas
-#                      (default: every minor the catalog supports, 4.21 and 4.22); match the
+#                      (default: every minor the catalog supports, 4.21, 4.22 and 5.0); match the
 #                      tool's spec.minOpenShift and spec.maxOpenShift
 #   --upstream         a packaged upstream project (spec.upstream): the plugin image is the
 #                      container named plugin in the Deployment named --plugin, from any
@@ -59,7 +59,7 @@ export PYTHONSAFEPATH=1
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 STOREFRONT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-SUPPORTED=("4.21" "4.22")   # OCP_MINORS in validate-catalog.sh, CATALOG_MINORS in scripts/module-bundle.ts
+SUPPORTED=("4.21" "4.22" "5.0")   # OCP_MINORS in validate-catalog.sh, CATALOG_MINORS in scripts/module-bundle.ts
 MIN_STOREFRONT="1.7.0"   # MODULE_MIN_STOREFRONT in scripts/module-bundle.ts; newer when a kind needs it (KIND_SINCE)
 BUNDLE_PATH="deploy/bundle.yaml"
 

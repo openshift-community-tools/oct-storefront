@@ -4,9 +4,11 @@
 # Verifies:
 #   1. Every image tag in community.yaml versions[] exists on the registry
 #   2. Every image tag in catalog/deploy/*.yaml exists on the registry
-#   3. Each (tool, semver) has a row for every catalog minor (4.21, 4.22) within the tool's
-#      spec.minOpenShift / spec.maxOpenShift (both when it sets neither), and none outside them
-#   4. The 4.21 row points at a -ocp4.21 tag and 4.22 at -ocp4.22, and a plugin-only row (no
+#   3. Each (tool, semver) has a row for every catalog minor (4.21, 4.22, 5.0) within the tool's
+#      spec.minOpenShift / spec.maxOpenShift (all when it sets neither), and none outside them.
+#      A rolling minor (5.0) is required from the tool's first version that lists it on, and not
+#      at all while the tool lists none (reported as a note)
+#   4. Each minor's row points at its own tag (4.22 at -ocp4.22, 5.0 at -ocp5.0, ...), and a plugin-only row (no
 #      manifest of its own) at exactly <version>-ocp<minor>, the tag the storefront installs
 #      (imageForRow); a packaged upstream project's module-owned rows (spec.upstream, deployURL
 #      and deploySHA256) instead name the plugin pinned as registry/repo:tag@sha256
@@ -57,7 +59,11 @@ CATALOG="$REPO_DIR/catalog/community.yaml"
 DEPLOY_DIR="$REPO_DIR/catalog/deploy"
 ACTIONS_TS="$REPO_DIR/src/utils/catalog-actions.ts"
 
-OCP_MINORS=("4.21" "4.22")   # CATALOG_MINORS in scripts/module-bundle.ts, SUPPORTED in render-module-bundle.sh
+OCP_MINORS=("4.21" "4.22" "5.0")   # CATALOG_MINORS in scripts/module-bundle.ts, SUPPORTED in render-module-bundle.sh
+# Minors that roll in per tool: required for every version from the tool's first version that lists one
+# (older versions are not backfilled), not required while a tool lists none. Every other minor is required
+# for every version, as before.
+ROLLING_MINORS="5.0"
 SKIP_REGISTRY=false
 SELF_ROW_REF_CHECK=true
 GEN_CHECK=true
@@ -169,7 +175,7 @@ PY
 
 echo "── OCP minor completeness ──"
 
-MINOR_ISSUES=$(python3 - "$ROWS" "${OCP_MINORS[@]}" <<'PY'
+MINOR_ISSUES=$(ROLLING_MINORS="$ROLLING_MINORS" python3 - "$ROWS" "${OCP_MINORS[@]}" <<'PY'
 import json, re, sys
 rows = json.load(open(sys.argv[1]))
 catalog_minors = sys.argv[2:]
@@ -191,6 +197,20 @@ with_manifests = {r['tool'] for r in rows if r['ownManifest']}
 
 issues = []
 bad_range = set()
+
+import os
+rolling = set(os.environ.get('ROLLING_MINORS', '').split())
+def semkey(v):
+    core, _, pre = str(v).partition('-')
+    nums = [int(x) if x.isdigit() else 0 for x in core.split('.')]
+    return (nums, pre == '', pre)
+# A rolling minor is required from the tool's first version that lists it on.
+first_with = {}
+for (tool, ver), entries in groups.items():
+    for e in entries:
+        for m in e['openshift']:
+            if m in rolling and ((tool, m) not in first_with or semkey(ver) < semkey(first_with[(tool, m)])):
+                first_with[(tool, m)] = ver
 for (tool, ver), entries in sorted(groups.items()):
     lo_text, hi_text = entries[0]['minOpenShift'], entries[0]['maxOpenShift']
     lo, hi = minor(lo_text) if lo_text else None, minor(hi_text) if hi_text else None
@@ -200,12 +220,15 @@ for (tool, ver), entries in sorted(groups.items()):
             bad_range.add(tool)
         continue
     within = lambda m: (lo is None or minor(m) >= lo) and (hi is None or minor(m) <= hi)
-    wanted = [m for m in catalog_minors if within(m)]
-    if not wanted:
+    in_range = [m for m in catalog_minors if within(m)]
+    if not in_range:
         if tool not in bad_range:
             issues.append(f'{tool}: spec.minOpenShift/maxOpenShift ({lo_text or "-"}..{hi_text or "-"}) leaves none of the catalog\'s OpenShift minors ({", ".join(catalog_minors)})')
             bad_range.add(tool)
         continue
+    # A rolling minor is required only from the tool's first version that lists it on.
+    wanted = [m for m in in_range
+              if m not in rolling or (first_with.get((tool, m)) and semkey(ver) >= semkey(first_with[(tool, m)]))]
 
     minors = set()
     for e in entries:
@@ -257,13 +280,22 @@ for (tool, ver), entries in sorted(groups.items()):
 
 for i in issues:
     print(i)
+# Tools that list no rolling minor yet: not an error, a note (their tiles show no version on that minor).
+tools = sorted({t for (t, _) in groups})
+for m in sorted(rolling):
+    missing = [t for t in tools if (t, m) not in first_with]
+    if missing:
+        print(f'NOTE: no OpenShift {m} rows yet: {", ".join(missing)}')
 PY
 )
 
 if [[ -n "$MINOR_ISSUES" ]]; then
   while IFS= read -r msg; do
-    error "$msg"
+    if [[ "$msg" == NOTE:* ]]; then echo "note:  ${msg#NOTE: }"; else error "$msg"; fi
   done <<< "$MINOR_ISSUES"
+fi
+if [[ -n "$MINOR_ISSUES" ]] && grep -qv '^NOTE:' <<< "$MINOR_ISSUES"; then
+  :
 else
   green "Every (tool, version) has a row for each OpenShift minor it supports, with the right image"
 fi

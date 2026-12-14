@@ -26,7 +26,7 @@ This repository is the **<Display Name>** console plugin, an OCT extension. It i
 
 - **Routes only.** Register the tool's pages as `console.page/route` in `console-extensions.json`. Never register the Community Tools navigation section or hub routes. `spec.href` in the catalog entry must be one of the routes.
 - **PatternFly 6**, no PatternFly CSS imports; every string through `t()`; the community disclaimer on every page.
-- **Images:** public, tagged `<semver>-ocp4.21` and `<semver>-ocp4.22` on one build (only the minors within `spec.minOpenShift`/`maxOpenShift` if the catalog entry narrows them), registry named, never `:latest`, never overwrite a published tag.
+- **Images:** public, tagged `<semver>-ocp4.21`, `<semver>-ocp4.22` and `<semver>-ocp5.0` on one build (only the minors within `spec.minOpenShift`/`maxOpenShift` if the catalog entry narrows them), registry named, never `:latest`, never overwrite a published tag.
 - **Manifests in `deploy/`** (tools with a backend or companions): only kinds the storefront applies (Namespace, ServiceAccount, Secret, ConfigMap, PersistentVolumeClaim, Service, Route, Deployment, ConsolePlugin, Role, RoleBinding, ClusterRole, ClusterRoleBinding, CustomResourceDefinition (in an API group of your own, never a reserved one such as `*.openshift.io` or `*.k8s.io`: guide 3.4), NetworkPolicy; from storefront 1.9.0 also MutatingWebhookConfiguration, ValidatingWebhookConfiguration, ValidatingAdmissionPolicy and ValidatingAdmissionPolicyBinding, only for the tool's own CRDs, with webhooks calling a Service of the bundle in its namespace: guide 3.4); fixed names; everything in the `oct-<name>` namespace, unless another namespace exists on every cluster that can use the tool (otherwise grant access there at runtime with the caller's token); no `storageClassName`; no Secret data; hardened containers; the plugin Deployment named `oct-<name>` with container `plugin`; images as `repo:tag` (the render script pins them).
 - **Never change** a Deployment's `spec.selector` or a binding's `roleRef` once released (add a binding with a new name instead).
 - **`communitytools.io/preserve-env`** on every Deployment that has admin-tunable env vars; `AUTH_MODE` is always listed.
@@ -56,7 +56,7 @@ Version `<x.y.z>`; `<storefront>` is a clone of your fork of oct-storefront (ren
 **Plugin plus a backend or companions (module-owned bundle):**
 
 1. *(org)* Bump `package.json` (both fields), the images in `deploy/*.yaml` (`quay.io/openshift-community-tools/...:<x.y.z>-ocp4.22`), README and this file. Merge.
-2. *(org)* Build and push every image as `<x.y.z>-ocp4.22`, then copy it to `<x.y.z>-ocp4.21` (same digest), public. The backend builds from `backend/`: `podman build -t quay.io/openshift-community-tools/oct-<name>-backend:<x.y.z>-ocp4.22 -f backend/Containerfile backend/`.
+2. *(org)* Build and push every image as `<x.y.z>-ocp4.22`, then copy it to `<x.y.z>-ocp4.21` and `<x.y.z>-ocp5.0` (same digest), public. The backend builds from `backend/`: `podman build -t quay.io/openshift-community-tools/oct-<name>-backend:<x.y.z>-ocp4.22 -f backend/Containerfile backend/`.
 3. Render from a clean checkout of the default branch, listing `deploy/` in the same order every release:
 
    ```bash

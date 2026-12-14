@@ -54,7 +54,7 @@ The guide is [docs/extension-standard.md](docs/extension-standard.md); its
   maintainer does them, or you where you have been given it. Render the real bundle and
   tag only once the repository is in the organization.
 - Open the catalog pull request from your fork of this repository.
-- **Images are public**, tagged `<semver>-ocp4.21` and `<semver>-ocp4.22` on one
+- **Images are public**, tagged `<semver>-ocp4.21`, `<semver>-ocp4.22` and `<semver>-ocp5.0` on one
   build (a tool that supports only some OpenShift minors sets `spec.minOpenShift` or
   `spec.maxOpenShift` and publishes those). Community Add has no pull secret.
 - A project whose code stays in its author's repository can be offered as a
