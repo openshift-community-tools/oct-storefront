@@ -25,6 +25,7 @@ spec:
   validatedOn:
     - "4.21"
     - "4.22"
+    - "5.0"
   minOpenShift: "4.21"
   security:
     schema: 1
@@ -38,6 +39,30 @@ spec:
         - { kind: ConsoleNotification, name: oct-banner, cleanup: Removed when you clear the banner., why: The banner itself (cluster-scoped; created with your permissions). }
     secrets: { access: none }
   versions:
+    - version: "1.2.2"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-banner:1.2.2-ocp4.21
+      gitRef: v1.2.2
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-banner/f02e75d25afabd4850b2675c2b50e5933e88d779/deploy/bundle.yaml
+      deploySHA256: "7681ba1f5698aa406555b17c8f0881e2a061effa567feb6b4152b2e468e5eeaa"
+      minStorefront: "1.7.0"
+    - version: "1.2.2"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-banner:1.2.2-ocp4.22
+      gitRef: v1.2.2
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-banner/f02e75d25afabd4850b2675c2b50e5933e88d779/deploy/bundle.yaml
+      deploySHA256: "7681ba1f5698aa406555b17c8f0881e2a061effa567feb6b4152b2e468e5eeaa"
+      minStorefront: "1.7.0"
+    - version: "1.2.2"
+      channel: stable
+      openshift: ["5.0"]
+      image: quay.io/openshift-community-tools/oct-banner:1.2.2-ocp5.0
+      gitRef: v1.2.2
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-banner/f02e75d25afabd4850b2675c2b50e5933e88d779/deploy/bundle.yaml
+      deploySHA256: "7681ba1f5698aa406555b17c8f0881e2a061effa567feb6b4152b2e468e5eeaa"
+      minStorefront: "1.7.0"
     - version: "1.2.1"
       channel: stable
       openshift: ["4.21"]
