@@ -21,9 +21,9 @@ spec:
   channels:
     stable: {}
   minOpenShift: "4.22"
-  # The plugin declares @console/pluginAPI >=4.22 <4.23, so the OpenShift 5.0 console
-  # (console 4.23) would not load it; add 5.0 rows when a release widens that range.
-  maxOpenShift: "4.22"
+  # From 0.5.13 the plugin declares @console/pluginAPI >=4.22.0-0 <5.1.0-0: OpenShift 4.22
+  # and 5.0 (the 5.0 console resolves it as the cluster version). 0.5.12 is 4.22 only.
+  maxOpenShift: "5.0"
   # The plugin lives in its author's repository; its tile credits him.
   upstream:
     git: https://github.com/singlecheeze/resource-relationships
@@ -39,6 +39,16 @@ spec:
     network: { ingress: console-only, networkPolicy: true }
     secrets: { access: none }
   versions:
+    - version: "0.5.13"
+      channel: stable
+      openshift: ["4.22"]
+      image: ghcr.io/singlecheeze/resource-relationships:0.5.13-ocp4.22
+      gitRef: v0.5.13
+    - version: "0.5.13"
+      channel: stable
+      openshift: ["5.0"]
+      image: ghcr.io/singlecheeze/resource-relationships:0.5.13-ocp5.0
+      gitRef: v0.5.13
     - version: "0.5.12"
       channel: stable
       openshift: ["4.22"]
