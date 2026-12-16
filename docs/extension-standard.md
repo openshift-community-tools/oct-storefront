@@ -118,7 +118,6 @@ oct-example/
 ├── SECURITY.md, LICENSE          hello-world's, unchanged (Apache-2.0)
 ├── .github/workflows/ci.yml      hello-world's (the yarn verify steps); add the Go job below if there is a backend/, and module CI if there is a deploy/
 ├── .github/pull_request_template.md   hello-world's, unchanged
-├── .cursor/rules/*.mdc           docs/extension-template/.cursor/rules/, unchanged
 ├── .dockerignore                 hello-world's: keeps node_modules, dist and backend/ out of the plugin image
 ├── package.json                  name and consolePlugin.name: oct-example; version and consolePlugin.version: the release
 ├── console-extensions.json       console.page/route entries: the tool's pages
@@ -703,7 +702,7 @@ For an agent: do these in order, and stop at the first failure. Don't apply anyt
 - [ ] Repository, plugin ID, namespace, image repositories and catalog id are all `oct-<name>`; started from `oct-hello-world` plus `docs/extension-template/`.
 - [ ] `console-extensions.json` registers only the tool's routes, under `/community-tools/<category>/<name>`; no Community Tools navigation.
 - [ ] PatternFly 6, no PatternFly CSS imports, translations through `t()`, the community disclaimer on every page.
-- [ ] `AGENTS.md`, `README.md`, `SECURITY.md` and `.cursor/rules/` present and filled in; companion images listed in `AGENTS.md`.
+- [ ] `AGENTS.md`, `README.md` and `SECURITY.md` present and filled in; companion images listed in `AGENTS.md`.
 - [ ] No environment-specific values in code, manifests or docs.
 - [ ] `package.json` `consolePlugin.name` is the catalog's `spec.consolePlugin`, and `consolePlugin.dependencies` accepts every minor you list (`"@console/pluginAPI": "*"` does).
 - [ ] `yarn verify` and `CHECK_REPO_SECURITY=error yarn check-repo` pass.

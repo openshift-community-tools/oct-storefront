@@ -7,7 +7,6 @@ The plugin itself (webpack, PatternFly 6, i18n, `Containerfile`, `nginx.conf`, `
 | Path | What it is | Where it goes |
 | --- | --- | --- |
 | [`AGENTS.md`](AGENTS.md) | Instructions for coding agents: identifiers, rules, build, release. Fill in the placeholders. | Your repository |
-| [`.cursor/rules/`](.cursor/rules/) | The same rules for Cursor (`alwaysApply`). Copy unchanged. | Your repository |
 | [`deploy/`](deploy/) | Example manifests for a plugin with a backend, split the way `render-module-bundle.sh` joins them. They derive as level `namespaced` with no findings. Rename `oct-example` throughout. | Your repository (tools with a backend or companions) |
 | [`backend/`](backend/) | A Go backend on `backend-security-kit` v0.3.0: permission table, calls as the caller, HTTPS with the service-ca certificate. | Your repository (tools with a backend) |
 | [`src/utils/backend-api.ts`](src/utils/backend-api.ts) | How the plugin calls the backend through the console proxy (`consoleFetchJSON`, which sends the CSRF header writes need). | Your repository's `src/utils/` (tools with a backend) |

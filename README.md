@@ -53,7 +53,7 @@ Extensions are installed with a cluster admin's credentials, so the storefront s
 
 See [CONTRIBUTING.md](CONTRIBUTING.md): setup, `yarn verify`, testing on your own cluster, the project rules and what maintainers do at release.
 
-Do **not** hardcode environment-specific values (StorageClass names, VLANs/CIDRs, lab domains, node names, cluster URLs). Omit the field for the cluster default, read the live object, or use the value chosen at **Add**. Agents: `.cursor/rules/oct-no-env-hardcoding.mdc`.
+Do **not** hardcode environment-specific values (StorageClass names, VLANs/CIDRs, lab domains, node names, cluster URLs). Omit the field for the cluster default, read the live object, or use the value chosen at **Add**. The rule: [guide, 8.6](docs/extension-standard.md#86-no-environment-hardcoding).
 
 ## Quick start (developers)
 
