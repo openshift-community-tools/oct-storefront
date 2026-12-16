@@ -1053,6 +1053,53 @@ spec:
 apiVersion: communitytools.io/v1alpha1
 kind: CommunityTool
 metadata:
+  name: oct-resource-relationships
+spec:
+  displayName: Resource Relationships
+  description: >-
+    Browse a namespace's resources and follow ownership and references between them,
+    with a networking view (Routes, Gateways, Services, NetworkPolicies, Multus, egress,
+    NMState). Open any object's YAML in the console editor: edits are validated on the
+    server before you save, with your own permissions. Community project, not officially
+    supported by Red Hat.
+  category: management
+  source: community
+  git: https://github.com/singlecheeze/resource-relationships
+  consolePlugin: resource-relationships
+  href: /resource-relationships
+  # Bundled storefront SVG (src/assets/tiles/). Not a URL.
+  icon: tiles/oct-resource-relationships.svg
+  defaultChannel: stable
+  channels:
+    stable: {}
+  minOpenShift: "4.22"
+  # The plugin declares @console/pluginAPI >=4.22 <4.23, so the OpenShift 5.0 console
+  # (console 4.23) would not load it; add 5.0 rows when a release widens that range.
+  maxOpenShift: "4.22"
+  # The plugin lives in its author's repository; its tile credits him.
+  upstream:
+    git: https://github.com/singlecheeze/resource-relationships
+    author: Dave Thomas
+    issues: https://github.com/singlecheeze/resource-relationships/issues
+  security:
+    schema: 1
+    level: plugin
+    summary: >-
+      Browser-only. Reads resources and saves YAML edits with your own permissions
+      (a server dry-run first, then a confirmed update). Never lists or opens Secrets.
+    contact: https://github.com/singlecheeze/resource-relationships/issues
+    network: { ingress: console-only, networkPolicy: true }
+    secrets: { access: none }
+  versions:
+    - version: "0.5.12"
+      channel: stable
+      openshift: ["4.22"]
+      image: ghcr.io/singlecheeze/resource-relationships:0.5.12-ocp4.22
+      gitRef: v0.5.12
+---
+apiVersion: communitytools.io/v1alpha1
+kind: CommunityTool
+metadata:
   name: oct-shift-on-shift-virt
 spec:
   displayName: Shift-on-Shift Virt
