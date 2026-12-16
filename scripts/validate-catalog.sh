@@ -35,6 +35,12 @@
 #      Allowed on packaged upstream projects (module-owned rows) and, as credit only, on tools
 #      with plugin-only rows (check 4 checks the rows); never with spec.deployURL or
 #      spec.deployYAML (a manifest for every row)
+#  11. What the console checks before loading a plugin (scripts/plugin-manifest-check.py, with
+#      the registry): the plugin-manifest.json in each checked row's image names the plugin
+#      spec.consolePlugin, and its @console/pluginAPI range accepts every OpenShift minor the
+#      row lists (the console resolves it as the cluster version, 5.0.x on OpenShift 5.0).
+#      Checked: every row of a tool installed from generated manifests, and the newest
+#      version of every other tool. An image without a readable manifest is a warning
 #
 # Fails closed: a check that cannot run (bad YAML, missing Python module) stops the
 # script with a non-zero exit instead of reporting success. Catalog data reaches
@@ -167,6 +173,8 @@ with open(sys.argv[1]) as f:
                 'upstream': spec.get('upstream') is not None,
                 'toolManifest': bool(field(spec, 'deployURL', 'deployUrl') or field(spec, 'deployYAML')),
                 'bundled': bundled,
+                # The name storefronts give the ConsolePlugin: what its plugin manifest must say (check 11).
+                'consolePlugin': str(spec.get('consolePlugin') or name),
             })
 json.dump(tools, sys.stdout)
 PY
@@ -356,6 +364,29 @@ else
     else
       info "$FAILED of $((CHECKED + FAILED)) tags missing"
     fi
+  fi
+fi
+
+# ── 4b. Plugin manifests (what the console checks) ───────────────────
+
+echo ""
+echo "── Plugin manifests ──"
+
+if $SKIP_REGISTRY; then
+  yellow "Skipping plugin manifest checks (--skip-registry)"
+else
+  # Exit 2 (bad input) stops the script; registry trouble for one image is a WARN line.
+  MANIFEST_RESULTS=$(python3 "$SCRIPT_DIR/plugin-manifest-check.py" "$ROWS")
+  if [[ -z "$MANIFEST_RESULTS" ]]; then
+    warn "no rows to check"
+  else
+    while read -r status tool rest; do
+      case "$status" in
+        OK) green "$tool: $rest" ;;
+        WARN) warn "$tool: $rest" ;;
+        *) error "$tool: $rest" ;;
+      esac
+    done <<< "$MANIFEST_RESULTS"
   fi
 fi
 

@@ -3,7 +3,7 @@
 # (docs/extension-standard.md "Release", AGENTS.md "Module-owned bundles").
 #
 # Run it from the module's checkout, after the release images for every OpenShift minor the
-# release serves (both, unless --minors) are public:
+# release serves (every catalog minor, unless --minors) are public:
 #   <storefront>/scripts/render-module-bundle.sh --tool oct-storage-bench --version 0.2.1 \
 #     deploy/namespace.yaml deploy/rbac.yaml deploy/service.yaml deploy/deployment.yaml \
 #     deploy/consoleplugin.yaml deploy/networkpolicy.yaml

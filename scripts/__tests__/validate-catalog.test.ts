@@ -21,6 +21,7 @@ const FILES = [
   'scripts/validate-catalog.sh',
   'scripts/gen-upgrade-yaml.py',
   'scripts/gen-catalog.py',
+  'scripts/plugin-manifest-check.py',
   'catalog',
   'deploy/install.yaml',
   'deploy/upgrade.yaml',
@@ -85,6 +86,11 @@ describe('validate-catalog.sh', { timeout: 30_000 }, () => {
     expect(r.out).toContain('OK:    catalog/community.yaml matches catalog/tools/');
     expect(r.out).toContain('All checks passed');
     expect(r.code).toBe(0);
+  });
+
+  it('skips the plugin manifest checks offline (they read the images; plugin-manifest-check.test.ts covers them)', () => {
+    const r = run(fixture());
+    expect(r.out).toContain('Skipping plugin manifest checks (--skip-registry)');
   });
 
   describe('generated catalog (catalog/tools/<id>.yaml)', () => {
