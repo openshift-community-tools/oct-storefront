@@ -1,15 +1,15 @@
 /** scripts/check-api.ts against fixture API responses (no network). */
 import { describe, expect, it } from 'vitest';
 import type { CommunityTool } from '../../src/utils/catalog-types';
-import { API_SHA_SINCE, API_UPSTREAM_SINCE, apiProblems } from '../check-api';
+import { API_CONSOLE_PLUGIN_SINCE, API_SHA_SINCE, API_UPSTREAM_SINCE, apiProblems } from '../check-api';
 
 const Q = 'quay.io/openshift-community-tools/oct-x';
 const URL = `https://raw.githubusercontent.com/openshift-community-tools/oct-x/${'c'.repeat(40)}/deploy/bundle.yaml`;
 const row = (minor: string, extra = {}) => ({ version: '1.3.0', openshift: minor, image: `${Q}:1.3.0-ocp${minor}`, deployURL: URL, minStorefront: '1.7.0', ...extra });
 const TOOLS = [{ metadata: { name: 'oct-x' }, spec: { displayName: 'X', consolePlugin: 'oct-x', versions: [row('4.21'), row('4.22')] } }] as unknown as CommunityTool[];
-/** The API's shape: one row per version, minors merged, one image. */
+/** The API's shape: one row per version, minors merged, one image; consolePlugin as every worker serves it for a tool named after its plugin. */
 const api = (r: Record<string, unknown> = {}, id = 'oct-x') => ({
-  extensions: [{ id, versions: [{ version: '1.3.0', openshift: ['4.21', '4.22'], image: `${Q}:1.3.0-ocp4.21`, deployUrl: URL, minStorefront: '1.7.0', ...r }] }],
+  extensions: [{ id, consolePlugin: id, versions: [{ version: '1.3.0', openshift: ['4.21', '4.22'], image: `${Q}:1.3.0-ocp4.21`, deployUrl: URL, minStorefront: '1.7.0', ...r }] }],
 });
 
 describe('apiProblems', () => {
@@ -73,7 +73,7 @@ describe('apiProblems', () => {
       expect(apiProblems(PINNED, api(), { apiVersion: '1.10.2' })).toEqual([missing]);
       expect(apiProblems(PINNED, api())).toEqual([missing]);
       expect(apiProblems(PINNED, api(), { apiVersion: '' })).toEqual([missing]);
-      const other = { id: 'oct-y', versions: [{ version: '1.0.0', deployUrl: URL, deploySHA256: SHA }] };
+      const other = { id: 'oct-y', consolePlugin: 'oct-y', versions: [{ version: '1.0.0', deployUrl: URL, deploySHA256: SHA }] };
       const tools = [...PINNED, { metadata: { name: 'oct-y' }, spec: { displayName: 'Y', consolePlugin: 'oct-y', versions: [{ version: '1.0.0', openshift: '4.22', deployURL: URL, deploySHA256: SHA }] } }] as unknown as CommunityTool[];
       const notes: string[] = [];
       expect(apiProblems(tools, { extensions: [...api().extensions, other] }, { apiVersion: '1.3.0', notes })).toEqual([missing]);
@@ -108,6 +108,49 @@ describe('apiProblems', () => {
       expect(notes).toEqual([`${missing}; accepted while the API is older than 1.5.0 (1.4.0)`]);
       expect(apiProblems(UPSTREAM, api(), { apiVersion: '1.5.0' })).toEqual([missing]);
       expect(apiProblems(UPSTREAM, api())).toEqual([missing]);
+    });
+  });
+
+  describe('spec.consolePlugin (the plugin name storefronts create and enable)', () => {
+    /** A tool whose plugin is not named after it, as oct-resource-relationships (plugin resource-relationships). */
+    const NAMED = [{ ...TOOLS[0], spec: { ...TOOLS[0].spec, consolePlugin: 'x-plugin' } }] as unknown as CommunityTool[];
+    const withPlugin = (consolePlugin: unknown) => ({ extensions: [{ ...api().extensions[0], consolePlugin }] });
+    const wrong = "oct-x: the API's consolePlugin oct-x is not the catalog's x-plugin (storefronts would create and enable the wrong plugin; re-seed the tool)";
+
+    it("accepts the catalog's name, and the id for a tool that sets none", () => {
+      expect(apiProblems(NAMED, withPlugin('x-plugin'), { apiVersion: API_CONSOLE_PLUGIN_SINCE })).toEqual([]);
+      expect(apiProblems(TOOLS, api(), { apiVersion: API_CONSOLE_PLUGIN_SINCE })).toEqual([]);
+      const unset = [{ ...TOOLS[0], spec: { ...TOOLS[0].spec, consolePlugin: '' } }] as unknown as CommunityTool[];
+      expect(apiProblems(unset, api(), { apiVersion: API_CONSOLE_PLUGIN_SINCE })).toEqual([]);
+      expect(apiProblems(unset, withPlugin('x-plugin'), { apiVersion: API_CONSOLE_PLUGIN_SINCE })).toEqual([
+        "oct-x: the API's consolePlugin x-plugin is not the catalog's oct-x (storefronts would create and enable the wrong plugin; re-seed the tool)",
+      ]);
+    });
+
+    it('a different or missing name is a note before API 1.6.0 (older workers serve the id)', () => {
+      const notes: string[] = [];
+      expect(apiProblems(NAMED, api(), { apiVersion: '1.5.0', notes })).toEqual([]);
+      expect(apiProblems(NAMED, withPlugin(undefined), { apiVersion: '1.5.0', notes })).toEqual([]);
+      expect(notes).toEqual([
+        `${wrong}; accepted while the API is older than 1.6.0 (1.5.0)`,
+        'oct-x: the API serves no consolePlugin, the catalog\'s is x-plugin (re-seed the tool); accepted while the API is older than 1.6.0 (1.5.0)',
+      ]);
+    });
+
+    it('fails from API 1.6.0, when the version is unknown, or when any extension serves a name other than its id', () => {
+      expect(apiProblems(NAMED, api(), { apiVersion: '1.6.0' })).toEqual([wrong]);
+      expect(apiProblems(NAMED, api(), { apiVersion: '1.10.0' })).toEqual([wrong]);
+      expect(apiProblems(NAMED, api())).toEqual([wrong]);
+      expect(apiProblems(NAMED, withPlugin(null), { apiVersion: '1.6.0' })).toEqual(["oct-x: the API serves no consolePlugin, the catalog's is x-plugin (re-seed the tool)"]);
+      expect(apiProblems(NAMED, withPlugin('X-Plugin'), { apiVersion: '1.6.0' })).toEqual([
+        "oct-x: the API's consolePlugin X-Plugin is not the catalog's x-plugin (storefronts would create and enable the wrong plugin; re-seed the tool)",
+      ]);
+      // Another tool served under its own plugin name proves the API carries the field.
+      const tools = [...NAMED, { metadata: { name: 'oct-y' }, spec: { displayName: 'Y', consolePlugin: 'y-plugin', versions: [{ version: '1.0.0', openshift: '4.22', image: `${Q}:1.0.0-ocp4.22` }] } }] as unknown as CommunityTool[];
+      const other = { id: 'oct-y', consolePlugin: 'y-plugin', versions: [{ version: '1.0.0', openshift: ['4.22'], image: `${Q}:1.0.0-ocp4.22` }] };
+      const notes: string[] = [];
+      expect(apiProblems(tools, { extensions: [...api().extensions, other] }, { apiVersion: '1.5.0', notes })).toEqual([wrong]);
+      expect(notes).toEqual([]);
     });
   });
 

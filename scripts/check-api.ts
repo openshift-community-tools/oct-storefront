@@ -22,6 +22,13 @@
  * the catalog has one, fails from worker 1.5.0 (API_UPSTREAM_SINCE), when /health is
  * unreadable, or when any extension carries one; before that it is a note.
  *
+ * spec.consolePlugin (the name storefronts give a tool's ConsolePlugin, and a plugin-only
+ * tool's Namespace and Deployment, and enable in the console): the API's consolePlugin must
+ * be the catalog's (metadata.name when the catalog sets none). Workers before 1.6.0 serve
+ * every tool's id, so a missing or different value fails from worker 1.6.0
+ * (API_CONSOLE_PLUGIN_SINCE), when /health is unreadable, or when any extension's
+ * consolePlugin is not its id; before that it is a note.
+ *
  *   yarn check-api [url]    default https://api.octools.net/v1/catalog
  */
 import { execFileSync } from 'child_process';
@@ -45,6 +52,8 @@ type ApiRow = {
 export const API_SHA_SINCE = '1.4.0';
 /** The first worker release whose catalog carries spec.upstream (octools-stats-worker schema v8). */
 export const API_UPSTREAM_SINCE = '1.5.0';
+/** The first worker release whose catalog serves each tool's spec.consolePlugin, not its id (schema v9). */
+export const API_CONSOLE_PLUGIN_SINCE = '1.6.0';
 
 export type ApiCheckOptions = {
   /** The API's version (/health). Unknown (unset) counts as API_SHA_SINCE or newer. */
@@ -52,7 +61,7 @@ export type ApiCheckOptions = {
   /** Collects what is worth saying but doesn't fail. */
   notes?: string[];
 };
-type Api = { extensions?: { id?: unknown; versions?: ApiRow[]; upstream?: unknown }[] };
+type Api = { extensions?: { id?: unknown; consolePlugin?: unknown; versions?: ApiRow[]; upstream?: unknown }[] };
 
 const str = (v: unknown) => (typeof v === 'string' ? v : v === undefined || v === null ? '' : String(v));
 
@@ -66,6 +75,9 @@ export function apiProblems(tools: CommunityTool[], api: unknown, opts: ApiCheck
   const shaRequired = !opts.apiVersion || apiHasSha || compareSemver(opts.apiVersion, API_SHA_SINCE) >= 0;
   const apiHasUpstream = exts.some((e) => e?.upstream !== undefined && e?.upstream !== null);
   const upstreamRequired = !opts.apiVersion || apiHasUpstream || compareSemver(opts.apiVersion, API_UPSTREAM_SINCE) >= 0;
+  // Older workers serve the id as every tool's consolePlugin: another name proves the field.
+  const apiHasConsolePlugin = exts.some((e) => str(e?.consolePlugin) && str(e?.consolePlugin) !== str(e?.id));
+  const consolePluginRequired = !opts.apiVersion || apiHasConsolePlugin || compareSemver(opts.apiVersion, API_CONSOLE_PLUGIN_SINCE) >= 0;
   const upText = (u: { git: string; author: string; issues: string }) => `${u.author}, ${u.git}, ${u.issues}`;
   for (const ext of exts) {
     const id = str(ext?.id);
@@ -73,6 +85,15 @@ export function apiProblems(tools: CommunityTool[], api: unknown, opts: ApiCheck
     if (!tool) {
       problems.push(`${id || '(no id)'}: the API serves a tool the catalog doesn't have`);
       continue;
+    }
+    const catalogPlugin = tool.spec.consolePlugin || tool.metadata.name;
+    const apiPlugin = str(ext.consolePlugin);
+    if (apiPlugin !== catalogPlugin) {
+      const wrong = apiPlugin
+        ? `${id}: the API's consolePlugin ${apiPlugin} is not the catalog's ${catalogPlugin} (storefronts would create and enable the wrong plugin; re-seed the tool)`
+        : `${id}: the API serves no consolePlugin, the catalog's is ${catalogPlugin} (re-seed the tool)`;
+      if (consolePluginRequired) problems.push(wrong);
+      else opts.notes?.push(`${wrong}; accepted while the API is older than ${API_CONSOLE_PLUGIN_SINCE} (${opts.apiVersion})`);
     }
     const catalogUp = tool.spec.upstream;
     if (ext.upstream !== undefined && ext.upstream !== null) {
@@ -144,7 +165,7 @@ if (require.main === module) {
   } catch {
     /* unknown */
   }
-  if (!apiVersion) notes.push(`can't read the API's version from /health, so deploySHA256 is required as from API ${API_SHA_SINCE}`);
+  if (!apiVersion) notes.push(`can't read the API's version from /health, so it is checked as the newest API (deploySHA256, upstream and consolePlugin required)`);
   const problems = apiProblems(tools, api, { apiVersion, notes });
   notes.forEach((n) => console.log(`  note: ${n}`));
   if (problems.length) {
