@@ -10,7 +10,7 @@ export const CACHE_CONFIGMAP = 'community-tools-cache';
 export const EXTERNAL_CONFIGMAP = 'community-tools-external';
 export const PLUGIN_ID = 'oct-storefront';
 /** Running storefront version — single source of truth. Must match package.json consolePlugin.version. */
-export const STOREFRONT_VERSION = '1.9.2';
+export const STOREFRONT_VERSION = '1.10.0';
 export const CATALOG_PROXY = '/api/proxy/plugin/oct-storefront/catalog-service';
 export const DEFAULT_CHANNEL = 'stable';
 
@@ -314,6 +314,13 @@ export function imageForRow(
   const lastColon = image.lastIndexOf(':');
   if (lastColon <= lastSlash) return `${image}:${wanted}`;
   return `${image.slice(0, lastColon)}:${wanted}`;
+}
+
+/** Newest first: 5.0, 4.22, 4.21. */
+export function compareMinorsDesc(a: string, b: string): number {
+  const [am, an] = a.split('.').map(Number);
+  const [bm, bn] = b.split('.').map(Number);
+  return bm - am || bn - an;
 }
 
 export function openshiftMinors(spec: CommunityToolSpec): string[] {

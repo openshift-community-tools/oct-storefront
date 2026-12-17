@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CommunityTool, CommunityToolSpec, compareSemver, compatibleSemvers, pickAvailableUpdate, pickToolVersion, ToolVersion, upstreamRole } from '../catalog-types';
+import { CommunityTool, CommunityToolSpec, compareMinorsDesc, compareSemver, compatibleSemvers, pickAvailableUpdate, pickToolVersion, ToolVersion, upstreamRole } from '../catalog-types';
 
 describe('upstreamRole: what spec.upstream means for one row', () => {
   const upstream = { git: 'https://github.com/jane/project', author: 'Jane Doe', issues: 'https://github.com/jane/project/issues' };
@@ -96,5 +96,11 @@ describe('version picking with pre-releases', () => {
     expect(pickAvailableUpdate(tool, '1.2.0-rc.1', '4.22')?.version).toBe('1.2.0');
     expect(pickAvailableUpdate(tool, '1.2.0', '4.22')).toBeUndefined();
     expect(pickAvailableUpdate(tool, '1.1.0', '4.22')?.version).toBe('1.2.0');
+  });
+});
+
+describe('compareMinorsDesc (the hub filter lists the catalog minors newest first)', () => {
+  it('sorts by major, then minor, numerically', () => {
+    expect(['4.21', '5.0', '4.9', '4.22', '5.1'].sort(compareMinorsDesc)).toEqual(['5.1', '5.0', '4.22', '4.21', '4.9']);
   });
 });

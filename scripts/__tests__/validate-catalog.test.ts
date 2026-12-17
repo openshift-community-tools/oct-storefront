@@ -68,6 +68,7 @@ metadata:
 spec:
   displayName: 'Quote "test" tool'
   category: management
+  git: https://github.com/example/oct-quote-test
   versions:
     - version: "1.0.0"
       channel: 'x"y''''''+str(__import__("os").system("touch PWNED"))+'''''' '
@@ -91,6 +92,18 @@ describe('validate-catalog.sh', { timeout: 30_000 }, () => {
   it('skips the plugin manifest checks offline (they read the images; plugin-manifest-check.test.ts covers them)', () => {
     const r = run(fixture());
     expect(r.out).toContain('Skipping plugin manifest checks (--skip-registry)');
+  });
+
+  it('fails a tool with nowhere to report issues (its tile\'s "Report an issue" needs a GitHub repository or spec.upstream.issues)', () => {
+    const r = run(fixture((c) => c.replace('git: https://github.com/openshift-community-tools/oct-banner\n', 'git: https://gitlab.com/someone/oct-banner\n')));
+    expect(r.out).toContain("ERROR: oct-banner: has nowhere to report issues: spec.git must be its GitHub repository (https://github.com/<owner>/<repo>, got 'https://gitlab.com/someone/oct-banner'), or set spec.upstream.issues");
+    expect(r.out).not.toContain('All checks passed');
+    expect(r.code).not.toBe(0);
+  });
+
+  it('passes every current tool (Resource Relationships reports through spec.upstream.issues)', () => {
+    const r = run(fixture());
+    expect(r.out).toMatch(/every tool's tile can open a new issue \(\d+ tools/);
   });
 
   describe('generated catalog (catalog/tools/<id>.yaml)', () => {
@@ -332,6 +345,7 @@ metadata:
 spec:
   displayName: Range
   category: management
+  git: https://github.com/example/oct-range
 ${range}  versions:
 ${minors.map((m) => `    - version: "1.0.0"\n      channel: stable\n      openshift: ["${m}"]\n      image: ${image(m)}\n`).join('')}`;
 
@@ -375,6 +389,7 @@ metadata:
 spec:
   displayName: Rolling
   category: management
+  git: https://github.com/example/oct-rolling
   versions:
 ${versions
   .flatMap(([v, minors]) => minors.map((m) => `    - version: "${v}"\n      channel: stable\n      openshift: ["${m}"]\n      image: quay.io/example/oct-rolling:${v}-ocp${m}\n`))

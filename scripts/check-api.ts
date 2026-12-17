@@ -22,6 +22,8 @@
  * the catalog has one, fails from worker 1.5.0 (API_UPSTREAM_SINCE), when /health is
  * unreadable, or when any extension carries one; before that it is a note.
  *
+ * spec.git: the API's must be the catalog's (tiles link "Report an issue" to it).
+ *
  * spec.consolePlugin (the name storefronts give a tool's ConsolePlugin, and a plugin-only
  * tool's Namespace and Deployment, and enable in the console): the API's consolePlugin must
  * be the catalog's (metadata.name when the catalog sets none). Workers before 1.6.0 serve
@@ -61,7 +63,7 @@ export type ApiCheckOptions = {
   /** Collects what is worth saying but doesn't fail. */
   notes?: string[];
 };
-type Api = { extensions?: { id?: unknown; consolePlugin?: unknown; versions?: ApiRow[]; upstream?: unknown }[] };
+type Api = { extensions?: { id?: unknown; consolePlugin?: unknown; git?: unknown; versions?: ApiRow[]; upstream?: unknown }[] };
 
 const str = (v: unknown) => (typeof v === 'string' ? v : v === undefined || v === null ? '' : String(v));
 
@@ -94,6 +96,11 @@ export function apiProblems(tools: CommunityTool[], api: unknown, opts: ApiCheck
         : `${id}: the API serves no consolePlugin, the catalog's is ${catalogPlugin} (re-seed the tool)`;
       if (consolePluginRequired) problems.push(wrong);
       else opts.notes?.push(`${wrong}; accepted while the API is older than ${API_CONSOLE_PLUGIN_SINCE} (${opts.apiVersion})`);
+    }
+    // spec.git: storefronts take the API's (mergePublicIntoTool), and the tile's "Report an issue" opens a new issue there.
+    const catalogGit = str(tool.spec.git);
+    if (catalogGit && str(ext.git) !== catalogGit) {
+      problems.push(`${id}: the API's git ${str(ext.git) || '(none)'} is not the catalog's ${catalogGit} (tiles would open issues there; re-seed the tool)`);
     }
     const catalogUp = tool.spec.upstream;
     if (ext.upstream !== undefined && ext.upstream !== null) {

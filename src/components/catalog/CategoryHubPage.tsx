@@ -294,9 +294,11 @@ export const CategoryHubPage: FC<{ category: ToolCategory }> = ({ category }) =>
                         label={t('This cluster ({{version}})', { version: catalog.clusterVersion })}
                       />
                     ) : null}
-                    <FormSelectOption value="4.22" label="4.22" />
-                    <FormSelectOption value="4.21" label="4.21" />
-                    <FormSelectOption value="4.20" label="4.20" />
+                    {catalog.catalogMinors
+                      .filter((m) => m !== catalog.clusterVersion)
+                      .map((m) => (
+                        <FormSelectOption key={m} value={m} label={m} />
+                      ))}
                   </FormSelect>
                 </ToolbarItem>
                 <ToolbarItem>
@@ -336,6 +338,7 @@ export const CategoryHubPage: FC<{ category: ToolCategory }> = ({ category }) =>
                         : undefined
                     }
                     onRate={(stars) => catalog.rate(item, stars)}
+                    openshift={catalog.clusterRelease || catalog.clusterVersion}
                   />
                 ))}
               </div>

@@ -45,13 +45,13 @@ const tile = (i: CatalogItem) =>
   );
 
 describe('a packaged upstream project on its tile (spec.upstream)', () => {
-  it('shows "by <author>" and a "Report an issue" link that opens in a new tab', () => {
+  it('shows "by <author>" and a "Report an issue" link to its prefilled new-issue page, in a new tab', () => {
     const html = tile(item(UP));
     expect(html).toContain('by Jane Doe');
-    expect(html).toContain(`<a href="${UP.issues}" target="_blank" rel="noopener noreferrer">Report an issue</a>`);
+    expect(html).toMatch(/<a href="https:\/\/github\.com\/upstream-org\/project\/issues\/new\?title=Up%3A\+&amp;body=[^"]+" target="_blank" rel="noopener noreferrer">Report an issue<\/a>/);
   });
 
-  it('shows nothing for a tool without spec.upstream', () => {
+  it('shows nothing for a tool without spec.upstream or a repository', () => {
     const html = tile(item());
     expect(html).not.toContain('Report an issue');
     expect(html).not.toContain('by ');
@@ -67,5 +67,31 @@ describe('a packaged upstream project on its tile (spec.upstream)', () => {
     const html = renderToStaticMarkup(<UpstreamCredit upstream={{ ...UP, issues: 'javascript:alert(1)' }} />);
     expect(html).toContain('by Jane Doe');
     expect(html).not.toContain('<a');
+  });
+});
+
+describe('"Report an issue" on every tile with a GitHub repository (spec.git)', () => {
+  const withGit = (source: 'community' | 'external' = 'community', upstream?: CommunityTool['spec']['upstream']): CatalogItem => {
+    const i = item(upstream, source);
+    return { ...i, installed: true, installedVersion: '1.4.0', tool: { ...i.tool, spec: { ...i.tool.spec, git: 'https://github.com/openshift-community-tools/oct-up' } } };
+  };
+  const href = (html: string) => (html.match(/<a href="([^"]+)"[^>]*>Report an issue<\/a>/) || [])[1]?.replace(/&amp;/g, '&');
+
+  it('links the repository\'s new-issue page, prefilled with the tool, versions and headings', () => {
+    const html = renderToStaticMarkup(
+      <ExtensionTile item={withGit()} preferPublic={false} busy={false} onAdd={noop} onEnable={noop} onUpdate={noop} onChangeVersion={noop} onRemove={noop} onRate={noop} openshift="5.0.4" />,
+    );
+    const url = new URL(href(html)!);
+    expect(url.origin + url.pathname).toBe('https://github.com/openshift-community-tools/oct-up/issues/new');
+    expect(url.searchParams.get('title')).toBe('Up 1.4.0: ');
+    expect(url.searchParams.get('body')).toContain('**Tool:** Up (`oct-up`) 1.4.0');
+    expect(url.searchParams.get('body')).toContain('**OpenShift:** 5.0.4');
+    expect(html).toContain('target="_blank" rel="noopener noreferrer">Report an issue</a>');
+  });
+
+  it('shows it for an external tool too, from its spec.git, still without the author credit', () => {
+    const html = tile(withGit('external', UP));
+    expect(href(html)).toMatch(/^https:\/\/github\.com\/openshift-community-tools\/oct-up\/issues\/new\?/);
+    expect(html).not.toContain('by Jane Doe');
   });
 });

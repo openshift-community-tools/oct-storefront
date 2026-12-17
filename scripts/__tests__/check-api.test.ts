@@ -157,4 +157,25 @@ describe('apiProblems', () => {
   it('fails on a response that is not a catalog', () => {
     expect(apiProblems(TOOLS, { error: 'rate limited' })).toEqual(['the API response has no extensions list']);
   });
+
+  describe('spec.git (the tile links "Report an issue" there)', () => {
+    const GIT = 'https://github.com/openshift-community-tools/oct-x';
+    const tools = [{ ...TOOLS[0], spec: { ...TOOLS[0].spec, git: GIT } }] as unknown as CommunityTool[];
+    const withGit = (git: unknown) => ({ extensions: [{ ...api().extensions[0], git }] });
+
+    it("passes when the API serves the catalog's repository", () => {
+      expect(apiProblems(tools, withGit(GIT), { apiVersion: '1.6.0' })).toEqual([]);
+    });
+
+    it('fails when the API serves another repository, or none', () => {
+      expect(apiProblems(tools, withGit('https://github.com/someone/else'), { apiVersion: '1.6.0' })).toEqual([
+        `oct-x: the API's git https://github.com/someone/else is not the catalog's ${GIT} (tiles would open issues there; re-seed the tool)`,
+      ]);
+      expect(apiProblems(tools, withGit(undefined), { apiVersion: '1.6.0' })[0]).toMatch(/the API's git \(none\) is not the catalog's/);
+    });
+
+    it('checks nothing when the catalog sets no spec.git', () => {
+      expect(apiProblems(TOOLS, withGit('https://github.com/someone/else'), { apiVersion: '1.6.0' })).toEqual([]);
+    });
+  });
 });

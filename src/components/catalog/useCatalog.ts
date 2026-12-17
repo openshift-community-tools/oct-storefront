@@ -12,7 +12,9 @@ import {
   ToolCategory,
   ToolVersion,
   downloadCount,
+  compareMinorsDesc,
   matchesOpenShift,
+  openshiftMinors,
   ratingAverage,
   detectWindowOpenShiftVersion,
   pickToolVersion,
@@ -72,6 +74,14 @@ function clusterVersionString(cv?: ClusterVersionKind): string {
   const raw = desired || completed;
   const m = raw.match(/^(\d+\.\d+)/);
   return m ? m[1] : '';
+}
+
+/** The cluster's full OpenShift version (5.0.4), for the "Report an issue" text; '' when unknown. */
+function clusterReleaseString(cv?: ClusterVersionKind): string {
+  const desired = cv?.status?.desired?.version || '';
+  const completed = cv?.status?.history?.find((h) => h.state === 'Completed')?.version || '';
+  const m = (desired || completed).match(/^\d+\.\d+\.\d+/);
+  return m ? m[0] : '';
 }
 
 // Tile labels derive a profile per tool; bundles rarely change, so cache by YAML text.
@@ -191,6 +201,7 @@ export function useCatalog(category: ToolCategory) {
   }, []);
 
   const clusterVersion = clusterVersionString(cv) || detectWindowOpenShiftVersion();
+  const clusterRelease = clusterReleaseString(cv);
   const enabledPlugins = consoleCr?.spec?.plugins || [];
   const pluginNames = new Set(
     (Array.isArray(plugins) ? plugins : []).map((p) => p.metadata?.name).filter(Boolean) as string[],
@@ -270,13 +281,22 @@ export function useCatalog(category: ToolCategory) {
     };
   }, [plugins, community, externalSplit, installedMap]);
 
-  const { items, cacheWarning } = useMemo(() => {
+  const { items, cacheWarning, catalogMinors } = useMemo(() => {
     const cacheWarnings = [community.warning, externalSplit.cacheWarning].filter(Boolean);
     const external = externalSplit.tools;
     const bundledIds = new Set(bundledCommunityTools().map((t) => t.metadata.name));
     const merged = new Map<string, CommunityTool>();
     for (const t of community.tools) merged.set(t.metadata.name, t);
     for (const t of external) merged.set(t.metadata.name, t);
+    // The hub's OpenShift filter offers the minors this hub's tools list, before any filter.
+    const minors = Array.from(
+      new Set(
+        Array.from(merged.values())
+          .filter((t) => t.spec.category === category)
+          .flatMap((t) => openshiftMinors(t.spec))
+          .filter((m) => /^\d+\.\d+$/.test(m)),
+      ),
+    ).sort(compareMinorsDesc);
 
     const q = query.trim().toLowerCase();
     const list: CatalogItem[] = Array.from(merged.values())
@@ -336,7 +356,7 @@ export function useCatalog(category: ToolCategory) {
       }
       return a.tool.spec.displayName.localeCompare(b.tool.spec.displayName);
     });
-    return { items: list, cacheWarning: cacheWarnings.join(' ') };
+    return { items: list, cacheWarning: cacheWarnings.join(' '), catalogMinors: minors };
   }, [
     community,
     externalSplit,
@@ -591,6 +611,8 @@ export function useCatalog(category: ToolCategory) {
     versionFilter,
     setVersionFilter,
     clusterVersion,
+    clusterRelease,
+    catalogMinors,
     sync,
     preferPublic,
     busyId,

@@ -10,6 +10,7 @@ import {
   UpstreamProject,
 } from '../../utils/catalog-types';
 import { isHttpsUrl } from '../../utils/parse-tools';
+import { reportIssueUrl } from '../../utils/issue-link';
 import { resolveTileIcon } from '../../utils/tile-icons';
 import { LEVEL_COLOR } from './InstallReviewModal';
 import './catalog.css';
@@ -30,22 +31,31 @@ const Star: FC<{ filled: boolean; onClick?: () => void; disabled?: boolean }> = 
   </button>
 );
 
-/**
- * A packaged upstream project's author and where to report bugs (spec.upstream). The
- * issues link opens in a new tab, and only for an https URL (the parser already drops
- * anything else).
- */
-export const UpstreamCredit: FC<{ upstream: UpstreamProject }> = ({ upstream }) => {
+/** "Report an issue": opens the tool's tracker (a prefilled GitHub new-issue page) in a new tab. */
+export const ReportIssueLink: FC<{ href: string }> = ({ href }) => {
   const { t } = useTranslation('plugin__oct-storefront');
+  return (
+    <a href={href} target="_blank" rel="noopener noreferrer">
+      {t('Report an issue')}
+    </a>
+  );
+};
+
+/**
+ * A packaged upstream project's author (spec.upstream), with the "Report an issue" link:
+ * `issuesHref` when given (the prefilled new-issue page), else `upstream.issues`. Links open
+ * in a new tab, and only https URLs (the parser already drops anything else).
+ */
+export const UpstreamCredit: FC<{ upstream: UpstreamProject; issuesHref?: string }> = ({ upstream, issuesHref }) => {
+  const { t } = useTranslation('plugin__oct-storefront');
+  const href = issuesHref || upstream.issues;
   return (
     <p className="ct-tile__meta">
       <span title={upstream.git}>{t('by {{author}}', { author: upstream.author })}</span>
-      {isHttpsUrl(upstream.issues) ? (
+      {isHttpsUrl(href) ? (
         <>
           {' · '}
-          <a href={upstream.issues} target="_blank" rel="noopener noreferrer">
-            {t('Report an issue')}
-          </a>
+          <ReportIssueLink href={href} />
         </>
       ) : null}
     </p>
@@ -65,7 +75,9 @@ export const ExtensionTile: FC<{
   onRemove: () => void;
   onRemoveFromCatalog?: () => void;
   onRate: (stars: number) => void;
-}> = ({ item, preferPublic, busy, loading = false, onAdd, onEnable, onUpdate, onRemove, onRemoveFromCatalog, onChangeVersion, onRate }) => {
+  /** The cluster's OpenShift version, for the "Report an issue" text. */
+  openshift?: string;
+}> = ({ item, preferPublic, busy, loading = false, onAdd, onEnable, onUpdate, onRemove, onRemoveFromCatalog, onChangeVersion, onRate, openshift }) => {
   const { t } = useTranslation('plugin__oct-storefront');
   const navigate = useNavigate();
   const { tool, stats, enabled, installed } = item;
@@ -79,6 +91,13 @@ export const ExtensionTile: FC<{
   const updateVer = item.updateAvailable?.version;
   const canPickVersion = (item.compatibleSemvers || []).length > 1;
   const icon = resolveTileIcon(tool);
+  // Every tool with a GitHub repository (or an upstream tracker) gets "Report an issue".
+  const issueHref = reportIssueUrl(tool, {
+    installedVersion: item.installedVersion,
+    latestVersion: item.addVersion?.version,
+    openshift,
+  });
+  const credit = tool.spec.source === 'community' && tool.spec.upstream;
   // Add, Update and the pickers read versions from the catalog: until the synced one is
   // in they would offer the bundled catalog's, so they wait (aria-disabled keeps the title).
   const waiting = loading ? { isAriaDisabled: true, title: t('Loading catalog…') } : {};
@@ -118,8 +137,14 @@ export const ExtensionTile: FC<{
         ) : null}
       </LabelGroup>
       <p className="ct-tile__desc">{tool.spec.description}</p>
-      {/* Only for catalog tools: anyone can write spec.upstream into a pasted external tool. */}
-      {tool.spec.source === 'community' && tool.spec.upstream ? <UpstreamCredit upstream={tool.spec.upstream} /> : null}
+      {/* The author credit only for catalog tools: anyone can write spec.upstream into a pasted external tool. */}
+      {credit ? (
+        <UpstreamCredit upstream={credit} issuesHref={issueHref} />
+      ) : issueHref ? (
+        <p className="ct-tile__meta">
+          <ReportIssueLink href={issueHref} />
+        </p>
+      ) : null}
       <p className="ct-tile__meta">{t('Validated on OpenShift {{versions}}', { versions })}</p>
       {item.installedVersion ? (
         <p className="ct-tile__meta">{t('Installed {{version}}', { version: item.installedVersion })}</p>

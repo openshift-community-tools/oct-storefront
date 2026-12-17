@@ -41,6 +41,10 @@
 #      row lists (the console resolves it as the cluster version, 5.0.x on OpenShift 5.0).
 #      Checked: every row of a tool installed from generated manifests, and the newest
 #      version of every other tool. An image without a readable manifest is a warning
+#  12. Every tool has somewhere to report issues, which its tile's "Report an issue" opens
+#      (src/utils/issue-link.ts): spec.git is a GitHub repository URL
+#      (https://github.com/<owner>/<repo>), or spec.upstream.issues is an https URL. The
+#      repository must keep Issues turned on (not checked here)
 #
 # Fails closed: a check that cannot run (bad YAML, missing Python module) stops the
 # script with a non-zero exit instead of reporting success. Catalog data reaches
@@ -589,6 +593,37 @@ else
     if [[ "$status" == "OK" ]]; then green "$tool: $rest"
     else error "$tool: $rest"; fi
   done <<< "$UPSTREAM_ISSUES"
+fi
+
+# ── 7c. Report an issue (spec.git or spec.upstream.issues) ──────────
+
+echo ""
+echo "── Report an issue ──"
+
+ISSUE_LINKS=$(python3 - "$CATALOG" <<'PY'
+import re, sys, yaml
+# As src/utils/issue-link.ts reads them.
+repo = re.compile(r'^https://github\.com/[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}?(?:\.git)?/?$')
+for d in yaml.safe_load_all(open(sys.argv[1])):
+    if not d or 'metadata' not in d:
+        continue
+    name, spec = d['metadata'].get('name'), d.get('spec') or {}
+    up = spec.get('upstream') if isinstance(spec.get('upstream'), dict) else {}
+    issues, git = str(up.get('issues') or ''), str(spec.get('git') or '').strip()
+    if issues.startswith('https://'):
+        print(f'OK {name} {issues} (spec.upstream.issues)')
+    elif repo.match(git) and not git.rstrip('/').endswith(('/.', '/..')):
+        print(f'OK {name} {git.rstrip("/")}/issues/new')
+    else:
+        print(f'BAD {name} has nowhere to report issues: spec.git must be its GitHub repository (https://github.com/<owner>/<repo>, got {git!r}), or set spec.upstream.issues')
+PY
+)
+BAD_LINKS=$(grep -c '^BAD' <<< "$ISSUE_LINKS" || true)
+while read -r status tool rest; do
+  [[ "$status" == "BAD" ]] && error "$tool: $rest"
+done <<< "$ISSUE_LINKS"
+if (( BAD_LINKS == 0 )); then
+  green "every tool's tile can open a new issue ($(grep -c '^OK' <<< "$ISSUE_LINKS") tools; their repositories must keep Issues turned on)"
 fi
 
 # ── 8. Storefront lists its own version ─────────────────────────────
