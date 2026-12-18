@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CommunityTool, CommunityToolSpec, compareMinorsDesc, compareSemver, compatibleSemvers, pickAvailableUpdate, pickToolVersion, ToolVersion, upstreamRole } from '../catalog-types';
+import { CommunityTool, CommunityToolSpec, compareMinorsDesc, imageForRow, compareSemver, compatibleSemvers, pickAvailableUpdate, pickToolVersion, ToolVersion, upstreamRole } from '../catalog-types';
 
 describe('upstreamRole: what spec.upstream means for one row', () => {
   const upstream = { git: 'https://github.com/jane/project', author: 'Jane Doe', issues: 'https://github.com/jane/project/issues' };
@@ -104,3 +104,17 @@ describe('compareMinorsDesc (the hub filter lists the catalog minors newest firs
     expect(['4.21', '5.0', '4.9', '4.22', '5.1'].sort(compareMinorsDesc)).toEqual(['5.1', '5.0', '4.22', '4.21', '4.9']);
   });
 });
+
+describe('imageForRow: what a plugin-only row installs', () => {
+  const row = (image: string, openshift: string[]) => ({ version: '1.0.9', channel: 'stable', openshift, image }) as ToolVersion;
+  const PIN = `quay.io/example/pinned:v1.0.9@sha256:${'a'.repeat(64)}`;
+
+  it('installs a pinned image exactly as written, on every minor the row lists (the pinned-image standard)', () => {
+    for (const minor of ['4.22', '5.0', '4.21', '']) expect(imageForRow(row(PIN, ['4.22', '5.0']), minor)).toBe(PIN);
+  });
+
+  it('rewrites an unpinned tag to <version>-ocp<minor> for the cluster', () => {
+    expect(imageForRow(row('quay.io/example/tool:1.0.9-ocp4.22', ['4.22', '5.0']), '5.0')).toBe('quay.io/example/tool:1.0.9-ocp5.0');
+  });
+});
+

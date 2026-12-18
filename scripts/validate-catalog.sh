@@ -10,7 +10,10 @@
 #      at all while the tool lists none (reported as a note)
 #   4. Each minor's row points at its own tag (4.22 at -ocp4.22, 5.0 at -ocp5.0, ...), and a plugin-only row (no
 #      manifest of its own) at exactly <version>-ocp<minor>, the tag the storefront installs
-#      (imageForRow); a packaged upstream project's module-owned rows (spec.upstream, deployURL
+#      (imageForRow); or a plugin-only row of a tool on generated manifests names its image pinned,
+#      registry/repo:tag@sha256:<digest> (the author's own release tag, never latest), which every
+#      storefront since 1.2.5 installs exactly as written, for every minor the row lists; the
+#      registry check then also fails when that tag no longer names that digest; a packaged upstream project's module-owned rows (spec.upstream, deployURL
 #      and deploySHA256) instead name the plugin pinned as registry/repo:tag@sha256
 #      (security-check checks the image). A tool with spec.upstream may also have plugin-only
 #      rows (no deployURL, deploySHA256 or deployYAML): there spec.upstream is credit only, and
@@ -270,6 +273,20 @@ for (tool, ver), entries in sorted(groups.items()):
         if plugin_only and tool != 'oct-storefront' and not e['bundled'] and tool in with_manifests:
             issues.append(f'{tool} v{ver}: has no manifest of its own while the tool\'s other rows bring theirs, and the storefront has no catalog/deploy file for it: the storefront refuses to install it from generated plugin-only manifests (give the row its own manifest, or remove it)')
             continue
+        # A plugin-only row of a tool on generated manifests may name its image pinned: the
+        # author's own release tag and its digest. imageForRow installs a pinned image exactly
+        # as written (every storefront since 1.2.5), so no <version>-ocp<minor> tag is needed,
+        # and one row may list every minor the build supports. The registry check fails when
+        # the tag no longer names the digest; plugin-manifest-check (check 11) proves each
+        # listed minor against the image's @console/pluginAPI range.
+        if plugin_only and not e['bundled'] and e['image'] and '@sha256:' in e['image']:
+            image = e['image']
+            tag = image.split('@', 1)[0].rsplit(':', 1)[-1] if ':' in image.split('@', 1)[0].rsplit('/', 1)[-1] else ''
+            if not PINNED.match(image):
+                issues.append(f'{tool} v{ver} image={image}: a pinned plugin image is registry/repo:tag@sha256:<64 hex>, with the registry and the release tag named')
+            elif tag == 'latest':
+                issues.append(f'{tool} v{ver} image={image}: pin a release tag, not latest')
+            continue
         # Every other row, plugin-only rows of a tool with spec.upstream included (credit only
         # there): the plugin is the row's combined tag for its minor.
         hint = (' (spec.upstream is credit only on a plugin-only row, whose image is the plugin\'s <version>-ocp<minor> tag;'
@@ -367,6 +384,31 @@ else
       green "All $CHECKED image tags exist and are public"
     else
       info "$FAILED of $((CHECKED + FAILED)) tags missing"
+    fi
+
+    # A plugin-only row's pinned image (check 4): its tag must still name the pinned digest,
+    # or the author moved a published tag and the row no longer says which build it is.
+    PINNED_ROWS=$(python3 - "$ROWS" <<'PY' | sort -u
+import json, sys
+for r in json.load(open(sys.argv[1])):
+    img = r.get('image') or ''
+    if '@sha256:' in img and not r['ownManifest'] and not r['bundled'] and not r['toolManifest']:
+        print(img)
+PY
+)
+    MOVED=0
+    while IFS= read -r img; do
+      [[ -z "$img" ]] && continue
+      ref="${img%@*}"; pinned="${img#*@}"
+      now=$(skopeo inspect --no-creds --format '{{.Digest}}' "docker://$ref" 2>/dev/null || true)
+      if [[ -z "$now" ]]; then
+        error "Pinned plugin image's tag does not exist or is not public: $ref (pinned $pinned)"; MOVED=$((MOVED + 1))
+      elif [[ "$now" != "$pinned" ]]; then
+        error "$ref now resolves to $now, not the pinned $pinned (a published tag was overwritten; pin the new build in a new version)"; MOVED=$((MOVED + 1))
+      fi
+    done <<< "$PINNED_ROWS"
+    if [[ -n "$PINNED_ROWS" ]] && (( MOVED == 0 )); then
+      green "Every pinned plugin image's tag still names its digest ($(grep -c . <<< "$PINNED_ROWS"))"
     fi
   fi
 fi

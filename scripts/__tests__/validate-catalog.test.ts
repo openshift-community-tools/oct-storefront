@@ -396,6 +396,52 @@ ${versions
   .join('')}`;
   const NOTE_50 = /^note: {2}no OpenShift 5\.0 rows yet: (.*)$/m;
 
+  /** A plugin-only tool from another author: one row naming its own release image, pinned, for every minor it supports. */
+  const PIN_DIGEST = 'a'.repeat(64);
+  const pinnedTool = (image: string, minors = ['4.22', '5.0']) => `
+---
+apiVersion: communitytools.io/v1alpha1
+kind: CommunityTool
+metadata:
+  name: oct-pinned
+spec:
+  displayName: Pinned
+  category: network
+  git: https://github.com/example/pinned
+  consolePlugin: pinned
+  minOpenShift: "4.22"
+  versions:
+    - version: "1.0.9"
+      channel: stable
+      openshift: [${minors.map((m) => `"${m}"`).join(', ')}]
+      image: ${image}
+`;
+
+  it('accepts a plugin-only row naming the author\'s release image pinned by digest, for every minor it lists', () => {
+    const r = run(fixture((c) => c + pinnedTool(`quay.io/example/pinned:v1.0.9@sha256:${PIN_DIGEST}`)));
+    expect(r.out).not.toMatch(/oct-pinned.*(should end with|names the plugin by the tag|pinned plugin image|has no openshift)/);
+    expect(r.out).toContain('All checks passed');
+    expect(r.code).toBe(0);
+  });
+
+  it('still requires a row for each minor the tool supports when the image is pinned', () => {
+    const r = run(fixture((c) => c + pinnedTool(`quay.io/example/pinned:v1.0.9@sha256:${PIN_DIGEST}`, ['5.0'])));
+    expect(r.out).toContain('ERROR: oct-pinned v1.0.9 has no openshift 4.22 row');
+  });
+
+  it('refuses a pinned plugin image without its registry or release tag, or pinned at latest', () => {
+    for (const [image, msg] of [
+      [`example/pinned:v1.0.9@sha256:${PIN_DIGEST}`, 'a pinned plugin image is registry/repo:tag@sha256:<64 hex>'],
+      [`quay.io/example/pinned@sha256:${PIN_DIGEST}`, 'a pinned plugin image is registry/repo:tag@sha256:<64 hex>'],
+      [`quay.io/example/pinned:v1.0.9@sha256:${'a'.repeat(10)}`, 'a pinned plugin image is registry/repo:tag@sha256:<64 hex>'],
+      [`quay.io/example/pinned:latest@sha256:${PIN_DIGEST}`, 'pin a release tag, not latest'],
+    ]) {
+      const r = run(fixture((c) => c + pinnedTool(image)));
+      expect(r.out, image).toContain(`ERROR: oct-pinned v1.0.9 image=${image}: ${msg}`);
+      expect(r.code, image).not.toBe(0);
+    }
+  });
+
   it('requires 5.0 from the first version that lists it on, without backfilling older versions', () => {
     const r = run(fixture((c) => c + rollingTool([['1.1.0', ['4.21', '4.22', '5.0']], ['1.0.0', ['4.21', '4.22']]])));
     expect(r.out).not.toContain('oct-rolling v1.0.0 has no openshift 5.0 row');
@@ -464,11 +510,9 @@ ${versions
   /** The same tool under the name oct-range-<i>, so one run checks several. */
   const named = (tool: string, i: number) => tool.replace('name: oct-range\n', `name: oct-range-${i}\n`);
 
-  it('keeps the plugin-only image rules on such rows: a digest-pinned or non -ocp<minor> image fails, as without spec.upstream', () => {
+  it('keeps the plugin-only image rules on such rows: an unpinned image not tagged <version>-ocp<minor> fails, as without spec.upstream', () => {
     const cases = [
-      `quay.io/upstream-org/console-plugin:v0.3.0@sha256:${D}`, // what a packaged upstream project's row names
-      `${PLUGIN_ONLY_IMAGE}@sha256:${D}`, // the right tag, pinned
-      'quay.io/upstream-org/console-plugin:v0.3.0', // the upstream's own tag
+      'quay.io/upstream-org/console-plugin:v0.3.0', // the upstream's own tag, unpinned
       'quay.io/jane/oct-range:1.0.0-ocp4.21', // another minor's tag
     ];
     const r = run(fixture((c) => c + cases.map((image, i) => named(upstreamTool(UPSTREAM, image, ''), i)).join('')));
@@ -481,6 +525,16 @@ ${versions
     expect(r.code).toBe(1);
     expect(plain.out).not.toContain(HINT);
     expect(plain.code).toBe(1);
+  });
+
+  it('accepts a pinned image on such rows, as without spec.upstream (the pinned-image standard)', () => {
+    const cases = [
+      `quay.io/upstream-org/console-plugin:v0.3.0@sha256:${D}`, // the author's own release, pinned
+      `${PLUGIN_ONLY_IMAGE}@sha256:${D}`, // the -ocp tag, pinned
+    ];
+    const r = run(fixture((c) => c + cases.map((image, i) => named(upstreamTool(UPSTREAM, image, ''), i)).join('')));
+    cases.forEach((image, i) => expect(r.out, image).not.toMatch(new RegExp(`oct-range-${i} v1\\.0\\.0.*image=`)));
+    expect(r.out).toContain('All checks passed');
   });
 
   it('fails a row of an upstream tool that is neither module-owned nor plugin-only', () => {
