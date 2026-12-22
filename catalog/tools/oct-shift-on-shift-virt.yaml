@@ -5,20 +5,22 @@ metadata:
 spec:
   displayName: Shift-on-Shift Virt
   description: >-
-    Deploy standalone OpenShift clusters on KubeVirt virtual machines
-    (full OCP-on-OCP, not HyperShift). A wizard drives an agent-based install
-    onto a per-cluster user-defined network; one bastion VM provides nested
-    DNS, the Machine Config Server relay and an optional graphical desktop for
-    reaching the nested console. Optionally extends a host StorageClass into
-    the nested cluster (KubeVirt CSI) and installs OpenShift Virtualization
-    there.
+    Deploy standalone OpenShift or OKD clusters on KubeVirt virtual machines
+    (full OCP-on-OCP, not HyperShift), on an OpenShift or OKD host. A wizard
+    drives an agent-based install onto a per-cluster user-defined network; one
+    bastion VM provides nested DNS, the Machine Config Server relay and an
+    optional graphical desktop for reaching the nested console. Optionally
+    extends a host StorageClass into the nested cluster (KubeVirt CSI) and
+    installs OpenShift Virtualization there (the community KubeVirt operator
+    on OKD).
   category: compute
   source: community
   git: https://github.com/openshift-community-tools/oct-shift-on-shift-virt
   consolePlugin: oct-shift-on-shift-virt
   href: /community-tools/compute/shift-on-shift-virt
   icon: tiles/oct-shift-on-shift-virt.svg
-  # Needs KubeVirt (OpenShift Virtualization) and a StorageClass that can bind
+  # Needs KubeVirt (OpenShift Virtualization, or the community KubeVirt
+  # HyperConverged operator on an OKD host) and a StorageClass that can bind
   # RWX Block volumes: nested VM root disks use them so masters stay
   # live-migratable. The wizard also asks for an external VLAN NAD plus API and
   # ingress IPs on it.
@@ -68,6 +70,30 @@ spec:
         - { kind: Route, name: per nested cluster (optional), why: "Publishes the nested API and console on the host's apps domain when externalAccess.hostRoutes is on. With externalAccess.publishAppRoutes it also publishes every route of the nested cluster outside openshift-* and kube-* namespaces under the host's *.apps (a route opts out with the annotation sos.octools.io/publish-host-route=false)." }
     secrets: { access: cluster, why: Nested clusters' pull secrets and kubeconfigs in their namespaces (granted cluster-wide today). }
   versions:
+    - version: "0.9.0"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/openshift-community-tools/oct-shift-on-shift-virt:0.9.0-ocp4.21
+      gitRef: v0.9.0
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-shift-on-shift-virt/8a07cb5544e2da1e4c31dc866a24ba1055d23471/deploy/bundle.yaml
+      deploySHA256: "38deef4078caaf5d0b5424ac804958d4ca88b7d4b398eda9a9b69d989671f233"
+      minStorefront: "1.7.0"
+    - version: "0.9.0"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/openshift-community-tools/oct-shift-on-shift-virt:0.9.0-ocp4.22
+      gitRef: v0.9.0
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-shift-on-shift-virt/8a07cb5544e2da1e4c31dc866a24ba1055d23471/deploy/bundle.yaml
+      deploySHA256: "38deef4078caaf5d0b5424ac804958d4ca88b7d4b398eda9a9b69d989671f233"
+      minStorefront: "1.7.0"
+    - version: "0.9.0"
+      channel: stable
+      openshift: ["5.0"]
+      image: quay.io/openshift-community-tools/oct-shift-on-shift-virt:0.9.0-ocp5.0
+      gitRef: v0.9.0
+      deployURL: https://raw.githubusercontent.com/openshift-community-tools/oct-shift-on-shift-virt/8a07cb5544e2da1e4c31dc866a24ba1055d23471/deploy/bundle.yaml
+      deploySHA256: "38deef4078caaf5d0b5424ac804958d4ca88b7d4b398eda9a9b69d989671f233"
+      minStorefront: "1.7.0"
     - version: "0.8.3"
       channel: stable
       openshift: ["4.21"]
